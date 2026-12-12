@@ -5,200 +5,202 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+  schedule:
+    - cron: '27 3 * * *'
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: true
 
+defaults:
+  run:
+    shell: bash
+
 env:
-  CMAKE_BUILD_PARALLEL_LEVEL: "2"
+  CMAKE_BUILD_PARALLEL_LEVEL: '4'
   CMAKE_GENERATOR: Ninja
+  CMAKE_C_COMPILER_LAUNCHER: ccache
+  CMAKE_CXX_COMPILER_LAUNCHER: ccache
+  CMAKE_CUDA_COMPILER_LAUNCHER: ccache
 
 jobs:
-  fmt:
+  lint:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    env:
+      DOCS_RS: '1'
     steps:
-      - name: Check out sources
+      - uses: actions/checkout@v4.4.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2.9.2
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+      - run: cargo doc --locked --workspace --all-features --no-deps
+        env:
+          RUSTDOCFLAGS: '-D warnings'
+
+  bindings:
+    runs-on: ubuntu-24.04
+    steps:
+      - &checkout
         uses: actions/checkout@v4.4.0
         with:
           persist-credentials: false
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+          submodules: recursive
+      - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt
-      - name: Install Just
-        uses: taiki-e/install-action@a4d3f3f761dcd95cce1b72cb61cb6d1963438177 # v2
+      - uses: Swatinem/rust-cache@v2.9.2
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libclang-dev
+      - uses: taiki-e/install-action@a4d3f3f761dcd95cce1b72cb61cb6d1963438177 # v2
         with:
           tool: just@1.40.0
           fallback: none
-      - name: Check formatting
-        run: just fmt-check
+      - run: cargo install bindgen-cli --version 0.72.1 --locked
+      - run: just bindings
+      - run: git diff --exit-code
 
-  clippy:
+  test-linux-x64:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
     steps:
-      - name: Check out sources
-        uses: actions/checkout@v4.4.0
-        with:
-          persist-credentials: false
-          submodules: recursive
-      - name: Install Rust toolchain
+      - *checkout
+      - &rust
         uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
-      - name: Cache Cargo state
+      - &linux-deps
+        name: Install native build tools
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends build-essential cmake ninja-build ccache
+      - &native-cache
         uses: Swatinem/rust-cache@v2.9.2
         with:
-          save-if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
-      - name: Install native dependencies
-        run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends build-essential cmake ninja-build
-      - name: Install Just
-        uses: taiki-e/install-action@a4d3f3f761dcd95cce1b72cb61cb6d1963438177 # v2
-        with:
-          tool: just@1.40.0
-          fallback: none
-      - name: Lint
-        run: just lint
+          cache-directories: ~/.cache/ccache
+      - run: cargo test --locked --workspace --all-targets
+      # Tiny-model lifecycle tests: add the fixture/test step here when available.
 
-  docs:
-    needs: [fmt, clippy]
+  link-modes:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    strategy:
+      matrix:
+        variant: [bundled-dynamic, system]
     steps:
-      - name: Check out sources
-        uses: actions/checkout@v4.4.0
-        with:
-          persist-credentials: false
-          submodules: recursive
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-      - name: Cache Cargo state
+      - *checkout
+      - *rust
+      - *linux-deps
+      - &matrix-cache
         uses: Swatinem/rust-cache@v2.9.2
         with:
-          save-if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
-      - name: Install native dependencies
-        run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends build-essential cmake ninja-build
-      - name: Install Just
-        uses: taiki-e/install-action@a4d3f3f761dcd95cce1b72cb61cb6d1963438177 # v2
-        with:
-          tool: just@1.40.0
-          fallback: none
-      - name: Build documentation
-        run: just docs
-
-  test:
-    needs: [fmt, clippy]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - name: Check out sources
-        uses: actions/checkout@v4.4.0
-        with:
-          persist-credentials: false
-          submodules: recursive
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-      - name: Cache Cargo state
-        uses: Swatinem/rust-cache@v2.9.2
-        with:
-          save-if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
-      - name: Install native dependencies
-        run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends build-essential cmake ninja-build
-      - name: Install Just
-        uses: taiki-e/install-action@a4d3f3f761dcd95cce1b72cb61cb6d1963438177 # v2
-        with:
-          tool: just@1.40.0
-          fallback: none
-      - name: Test model-free workspace targets
-        run: just test
-
-  sanitizers:
-    needs: test
-    runs-on: ubuntu-24.04
-    timeout-minutes: 90
-    steps:
-      - name: Check out sources
-        uses: actions/checkout@v4.4.0
-        with:
-          persist-credentials: false
-          submodules: recursive
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-      - name: Cache Cargo state
-        uses: Swatinem/rust-cache@v2.9.2
-        with:
-          save-if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
-      - name: Install native dependencies
-        run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends build-essential cmake ninja-build python3
-      - name: Install Just
-        uses: taiki-e/install-action@a4d3f3f761dcd95cce1b72cb61cb6d1963438177 # v2
-        with:
-          tool: just@1.40.0
-          fallback: none
-      - name: Test model-free ownership under sanitizers
-        run: just sanitizers-model-free
-
-  native:
-    needs: [docs, test]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    steps:
-      - name: Check out sources
-        uses: actions/checkout@v4.4.0
-        with:
-          persist-credentials: false
-          submodules: recursive
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-      - name: Cache Cargo state
-        uses: Swatinem/rust-cache@v2.9.2
-        with:
-          save-if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
-      - name: Install native dependencies
-        run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends binutils build-essential clang cmake ninja-build python3
-      - name: Install Just
-        uses: taiki-e/install-action@a4d3f3f761dcd95cce1b72cb61cb6d1963438177 # v2
-        with:
-          tool: just@1.40.0
-          fallback: none
-      - name: Install bindgen
-        run: cargo install bindgen-cli --version 0.72.1 --locked
-      - name: Check generated bindings and FFI conformance
-        run: just sys
-      - name: Test Linux CPU link modes
-        run: just link-modes
-      - name: Test native CPU C API fixtures
-        run: just native-capi
+          key: ${{ matrix.variant }}
+          cache-directories: ~/.cache/ccache
+      - name: Test bundled dynamic linking
+        if: matrix.variant == 'bundled-dynamic'
+        run: cargo test --locked -p vllm-cpp-sys --tests --features dynamic-link
+      - name: Build and test a standalone CMake install (static and shared)
+        if: matrix.variant == 'system'
+        run: |
+          prefix="$RUNNER_TEMP/vllm-install"
+          cmake -S vllm-cpp-sys/vllm.cpp -B target/native-system \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$prefix" -DCMAKE_INSTALL_LIBDIR=lib \
+            -DVLLM_CPP_BUILD_TESTS=OFF -DVLLM_CPP_BUILD_EXAMPLES=OFF \
+            -DVLLM_CPP_SERVER=OFF -DVLLM_CPP_CUDA=OFF -DVLLM_CPP_LITERAL_STATIC=OFF
+          cmake --build target/native-system --target install
+          export VLLM_CPP_ROOT="$prefix"
+          # Upstream installs both forms of vllm, but not its private static BLAKE3 archive.
+          VLLM_CPP_BLAKE3_LIB_DIR="$PWD/target/native-system" \
+            cargo test --locked -p vllm-cpp-sys --tests --no-default-features --features system
+          LD_LIBRARY_PATH="$prefix/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+            cargo test --locked -p vllm-cpp-sys --tests --no-default-features --features system,dynamic-link
 
   package:
-    needs: [native, sanitizers]
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
     steps:
-      - name: Check out sources
-        uses: actions/checkout@v4.4.0
-        with:
-          persist-credentials: false
-          submodules: recursive
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-      - name: Cache Cargo state
-        uses: Swatinem/rust-cache@v2.9.2
-        with:
-          save-if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
-      - name: Install native dependencies
-        run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends build-essential cmake ninja-build jq
-      - name: Install Just
-        uses: taiki-e/install-action@a4d3f3f761dcd95cce1b72cb61cb6d1963438177 # v2
-        with:
-          tool: just@1.40.0
-          fallback: none
-      - name: Test crate archives and downstream consumers
-        run: just package-test
-      - name: Dry-run workspace publish
-        run: just publish-dry-run
+      - *checkout
+      - *rust
+      - *linux-deps
+      - *native-cache
+      - run: cargo publish --locked --workspace --dry-run
+
+  test-linux-arm64:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - *checkout
+      - *rust
+      - *linux-deps
+      - *native-cache
+      - run: cargo test --locked --workspace --all-targets
+
+  macos-metal:
+    runs-on: macos-15
+    steps:
+      - *checkout
+      - *rust
+      - run: brew install ccache
+      - *native-cache
+      - run: cargo test --locked --workspace --all-targets --features metal
+
+  cuda:
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        variant: [cuda, triton-aot]
+    env:
+      VLLM_CPP_CUDA_ARCHITECTURES: '86'
+    steps:
+      - *checkout
+      - *rust
+      - *linux-deps
+      - name: Install the CUDA toolkit
+        run: |
+          curl -fsSLO https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/x86_64/cuda-keyring_1.1-1_all.deb
+          sudo dpkg -i cuda-keyring_1.1-1_all.deb
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cuda-toolkit-13-4
+          echo /usr/local/cuda/bin >> "$GITHUB_PATH"
+      - *matrix-cache
+      - name: Compile CUDA backend and link test binaries without running them
+        env:
+          FEATURES: ${{ matrix.variant }}
+        run: cargo test --locked -p vllm-cpp-sys --tests --features "$FEATURES" --no-run
+
+  vulkan:
+    runs-on: ubuntu-24.04
+    steps:
+      - *checkout
+      - *rust
+      - *linux-deps
+      - *native-cache
+      - run: cargo test --locked -p vllm-cpp-sys --tests --features vulkan --no-run
+
+  mlx:
+    runs-on: macos-15
+    steps:
+      - *checkout
+      - *rust
+      - run: brew install ccache mlx
+      - *native-cache
+      - run: MLX_ROOT="$(brew --prefix mlx)" cargo test --locked -p vllm-cpp-sys --tests --features mlx --no-run
+
+  sanitizers:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    env:
+      VLLM_CPP_SANITIZE: address,undefined
+      ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+      UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+      VT_POOL_BYPASS: '1'
+    steps:
+      - *checkout
+      - *rust
+      - *linux-deps
+      - *native-cache
+      - name: Run model-free tests with native ASan and UBSan
+        run: |
+          # Preload the runtimes for test executables only, not for Cargo or CMake.
+          preload="$(gcc -print-file-name=libasan.so):$(gcc -print-file-name=libubsan.so)"
+          cargo test --locked --workspace --all-targets --target x86_64-unknown-linux-gnu \
+            --config "target.x86_64-unknown-linux-gnu.runner = ['env', 'LD_PRELOAD=$preload']" \
+            -- --test-threads=1
