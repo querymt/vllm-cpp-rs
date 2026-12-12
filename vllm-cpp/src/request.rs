@@ -39,7 +39,7 @@ pub enum RequestOutcome {
 /// access, and the request is intentionally `Send` but not `Sync`.
 pub struct Request {
     raw: Option<NonNull<ffi::vllm_request>>,
-    callback: Option<Box<AsyncCallbackState>>,
+    callback: Option<Arc<AsyncCallbackState>>,
     logits_processor: Option<LogitsProcessorRegistration>,
     engine: Option<Arc<EngineInner>>,
     cancellation_requested: bool,
@@ -74,25 +74,23 @@ impl Engine {
         cleanup_sender()?;
         let prompt = to_cstring(prompt, "prompt")?;
         let mut params = params.marshal(&self.inner.compatibility)?;
-        let mut callback = Box::new(AsyncCallbackState::new(callback));
+        let callback = Arc::new(AsyncCallbackState::new(callback));
         let mut output = ptr::null_mut();
         // SAFETY: the engine is retained by the returned Request, native code
-        // copies prompt/parameters before returning, callback has a stable boxed
-        // address, and callback state remains live until request_free joins.
+        // copies prompt/parameters before returning, and Arc::as_ptr stays valid
+        // even during submission and moves. ABI 17 starts delivery only on
+        // success; on failure the local Arc can drop when submit returns.
         let status = unsafe {
             ffi::vllm_request_submit(
                 self.inner.raw.as_ptr(),
                 prompt.as_ptr(),
                 params.raw(),
                 Some(async_callback_trampoline),
-                ptr::from_mut(&mut *callback).cast(),
+                Arc::as_ptr(&callback).cast_mut().cast(),
                 &mut output,
             )
         };
-        if status != ffi::vllm_status_VLLM_OK {
-            status_result(status)?;
-            unreachable!("non-OK native status unexpectedly succeeded");
-        }
+        status_result(status)?;
         let raw = match NonNull::new(output) {
             Some(raw) => raw,
             None => {
@@ -349,8 +347,8 @@ unsafe extern "C" fn async_callback_trampoline(
     finished: bool,
     user_data: *mut c_void,
 ) -> bool {
-    // SAFETY: submit passes a stable boxed AsyncCallbackState, and request_free
-    // joins this delivery before the box can be destroyed.
+    // SAFETY: submit retains the Arc behind user_data through request_free,
+    // which joins delivery. All mutations use interior synchronization.
     let state = unsafe { &*user_data.cast::<AsyncCallbackState>() };
     state.record_delivery_thread();
     if delta_text.is_null() {
@@ -396,7 +394,7 @@ enum CleanupContext {
 enum CleanupState {
     Armed {
         raw: NonNull<ffi::vllm_request>,
-        callback: Box<AsyncCallbackState>,
+        callback: Arc<AsyncCallbackState>,
         logits_processor: Option<LogitsProcessorRegistration>,
         engine: Arc<EngineInner>,
     },
@@ -406,7 +404,7 @@ enum CleanupState {
 impl CleanupJob {
     fn new(
         raw: NonNull<ffi::vllm_request>,
-        callback: Box<AsyncCallbackState>,
+        callback: Arc<AsyncCallbackState>,
         logits_processor: Option<LogitsProcessorRegistration>,
         engine: Arc<EngineInner>,
     ) -> Self {
