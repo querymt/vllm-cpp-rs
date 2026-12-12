@@ -1197,8 +1197,9 @@ impl Engine {
 
     /// Runs one blocking text completion.
     pub fn complete(&self, prompt: &str, params: &SamplingParams) -> Result<Completion, Error> {
+        crate::params::check_blocking(self.inner.raw.as_ptr().addr(), "complete")?;
         let prompt = to_cstring(prompt, "prompt")?;
-        let params = params.marshal(&self.inner.compatibility)?;
+        let params = params.marshal(&self.inner.compatibility, self.inner.raw.as_ptr().addr())?;
         let mut raw = MaybeUninit::<ffi::vllm_completion>::uninit();
         // SAFETY: the engine is owned and live, all pointers remain valid for the
         // call, and out storage is initialized by native code on success.
@@ -1240,8 +1241,9 @@ impl Engine {
         max_output_tokens: usize,
         include_completion: bool,
     ) -> Result<TokenCompletion, Error> {
+        crate::params::check_blocking(self.inner.raw.as_ptr().addr(), "complete_tokens")?;
         validate_token_input(prompt_tokens.len(), max_output_tokens)?;
-        let params = params.marshal(&self.inner.compatibility)?;
+        let params = params.marshal(&self.inner.compatibility, self.inner.raw.as_ptr().addr())?;
         complete_tokens_with(
             prompt_tokens,
             params.raw(),
@@ -1281,8 +1283,9 @@ impl Engine {
     where
         F: FnMut(StreamEvent) -> StreamControl,
     {
+        crate::params::check_blocking(self.inner.raw.as_ptr().addr(), "complete_stream")?;
         let prompt = to_cstring(prompt, "prompt")?;
-        let params = params.marshal(&self.inner.compatibility)?;
+        let params = params.marshal(&self.inner.compatibility, self.inner.raw.as_ptr().addr())?;
         let mut state = CallbackState::new(&mut callback);
         // SAFETY: state has a stable stack address for this blocking call; the C
         // API does not retain user_data after returning.
@@ -1312,6 +1315,7 @@ impl Engine {
 
     /// Runs one blocking OpenAI-style chat request and returns response JSON.
     pub fn chat_json(&self, request_json: &str) -> Result<String, Error> {
+        crate::params::check_blocking(self.inner.raw.as_ptr().addr(), "chat_json")?;
         let request = to_cstring(request_json, "chat request JSON")?;
         let mut output: *mut c_char = ptr::null_mut();
         // SAFETY: the engine and request pointers are valid for the call and the
@@ -1335,6 +1339,7 @@ impl Engine {
     where
         F: FnMut(StreamEvent) -> StreamControl,
     {
+        crate::params::check_blocking(self.inner.raw.as_ptr().addr(), "chat_stream_json")?;
         let request = to_cstring(request_json, "chat request JSON")?;
         let mut state = CallbackState::new(&mut callback);
         // SAFETY: state remains valid for this blocking call and native code does

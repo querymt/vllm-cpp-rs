@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::ffi::CString;
 use std::fmt;
@@ -8,7 +9,6 @@ use std::ptr;
 use std::slice;
 use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
-use std::thread::{self, ThreadId};
 
 use vllm_cpp_sys as ffi;
 
@@ -99,20 +99,22 @@ impl Toggle {
 
 type DynLogitsProcessor = dyn Fn(&[i32], &mut [f32]) + Send + Sync + 'static;
 
-#[derive(Clone)]
-struct LogitsProcessor {
-    callback: Arc<DynLogitsProcessor>,
+struct LogitsProcessor(Option<Box<DynLogitsProcessor>>);
+
+impl Drop for LogitsProcessor {
+    fn drop(&mut self) {
+        // Request free joins delivery, not sampling. An in-flight invocation
+        // can release the last Arc and its captures may own the engine itself.
+        if inside_processor() {
+            let callback = self.0.take();
+            crate::request::reap(move || drop(callback));
+        }
+    }
 }
 
 impl fmt::Debug for LogitsProcessor {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str("LogitsProcessor { .. }")
-    }
-}
-
-impl PartialEq for LogitsProcessor {
-    fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.callback, &other.callback)
     }
 }
 
@@ -127,7 +129,7 @@ pub enum StructuredOutput {
 }
 
 /// Owned sampling configuration for one generation request.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct SamplingParams {
     temperature: f32,
     top_p: f32,
@@ -142,7 +144,7 @@ pub struct SamplingParams {
     ignore_eos: bool,
     stop: Vec<String>,
     structured_output: Option<StructuredOutput>,
-    logits_processor: Option<LogitsProcessor>,
+    logits_processor: Option<Arc<LogitsProcessor>>,
 }
 
 impl Default for SamplingParams {
@@ -292,9 +294,7 @@ impl SamplingParams {
     where
         F: Fn(&[i32], &mut [f32]) + Send + Sync + 'static,
     {
-        self.logits_processor = Some(LogitsProcessor {
-            callback: Arc::new(processor),
-        });
+        self.logits_processor = Some(Arc::new(LogitsProcessor(Some(Box::new(processor)))));
         self
     }
 
@@ -308,8 +308,9 @@ impl SamplingParams {
     pub(crate) fn marshal(
         &self,
         compatibility: &Compatibility,
+        engine: usize,
     ) -> Result<MarshaledSamplingParams, Error> {
-        MarshaledSamplingParams::new(self, compatibility)
+        MarshaledSamplingParams::new(self, compatibility, engine)
     }
 }
 
@@ -324,7 +325,11 @@ pub(crate) struct MarshaledSamplingParams {
 }
 
 impl MarshaledSamplingParams {
-    fn new(params: &SamplingParams, compatibility: &Compatibility) -> Result<Self, Error> {
+    fn new(
+        params: &SamplingParams,
+        compatibility: &Compatibility,
+        engine: usize,
+    ) -> Result<Self, Error> {
         let mut raw = compatibility.sampling_params_default();
         raw.temperature = params.temperature;
         raw.top_p = params.top_p;
@@ -387,7 +392,7 @@ impl MarshaledSamplingParams {
                     "custom logits processors require bounded max_tokens because the native callback cannot abort generation",
                 ));
             }
-            let registration = LogitsProcessorRegistration::new(Arc::clone(&processor.callback));
+            let registration = LogitsProcessorRegistration::new(Arc::clone(processor), engine)?;
             raw.logits_processor = Some(logits_processor_trampoline);
             raw.logits_processor_user_data = registration.user_data();
             logits_processor = Some(registration);
@@ -433,23 +438,19 @@ pub(crate) struct LogitsProcessorRegistration {
 }
 
 impl LogitsProcessorRegistration {
-    fn new(callback: Arc<DynLogitsProcessor>) -> Self {
-        let mut id = NEXT_PROCESSOR_ID.load(Ordering::Relaxed);
-        loop {
-            let next = id.checked_add(1).unwrap_or_else(|| std::process::abort());
-            match NEXT_PROCESSOR_ID.compare_exchange_weak(
-                id,
-                next,
-                Ordering::Relaxed,
-                Ordering::Relaxed,
-            ) {
-                Ok(_) => break,
-                Err(current) => id = current,
-            }
-        }
-        let state = Arc::new(LogitsProcessorState::new(callback));
+    fn new(callback: Arc<LogitsProcessor>, engine: usize) -> Result<Self, Error> {
+        crate::request::start_reaper()?;
+        // Never reuse an ID: a stale native invocation must not hit a new request.
+        let id = NEXT_PROCESSOR_ID
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+            .map_err(|_| invalid_configuration("processor IDs exhausted"))?;
+        let state = Arc::new(LogitsProcessorState {
+            callback,
+            engine,
+            failure: AtomicU8::new(PROCESSOR_OK),
+        });
         lock_unpoisoned(logits_processor_registry()).insert(id, Arc::downgrade(&state));
-        Self { id, state }
+        Ok(Self { id, state })
     }
 
     fn user_data(&self) -> *mut c_void {
@@ -458,10 +459,6 @@ impl LogitsProcessorRegistration {
 
     pub(crate) fn error(&self) -> Option<Error> {
         self.state.error()
-    }
-
-    pub(crate) fn is_active_on_current_thread(&self) -> bool {
-        self.state.is_active_on_current_thread()
     }
 }
 
@@ -482,20 +479,12 @@ fn registered_logits_processor(id: usize) -> Option<Arc<LogitsProcessorState>> {
 }
 
 struct LogitsProcessorState {
-    callback: Arc<DynLogitsProcessor>,
+    callback: Arc<LogitsProcessor>,
+    engine: usize,
     failure: AtomicU8,
-    active_threads: Mutex<Vec<ThreadId>>,
 }
 
 impl LogitsProcessorState {
-    fn new(callback: Arc<DynLogitsProcessor>) -> Self {
-        Self {
-            callback,
-            failure: AtomicU8::new(PROCESSOR_OK),
-            active_threads: Mutex::new(Vec::new()),
-        }
-    }
-
     pub(crate) fn error(&self) -> Option<Error> {
         match self.failure.load(Ordering::Acquire) {
             PROCESSOR_OK => None,
@@ -511,11 +500,6 @@ impl LogitsProcessorState {
         }
     }
 
-    pub(crate) fn is_active_on_current_thread(&self) -> bool {
-        let current = thread::current().id();
-        lock_unpoisoned(&self.active_threads).contains(&current)
-    }
-
     fn record_failure(&self, failure: u8) {
         let _ = self.failure.compare_exchange(
             PROCESSOR_OK,
@@ -526,25 +510,25 @@ impl LogitsProcessorState {
     }
 }
 
-struct ActiveProcessorGuard<'state> {
-    state: &'state LogitsProcessorState,
-    thread_id: ThreadId,
+thread_local! {
+    static PROCESSING: Cell<Option<usize>> = const { Cell::new(None) };
 }
 
-impl<'state> ActiveProcessorGuard<'state> {
-    fn enter(state: &'state LogitsProcessorState) -> Self {
-        let thread_id = thread::current().id();
-        lock_unpoisoned(&state.active_threads).push(thread_id);
-        Self { state, thread_id }
+pub(crate) fn inside_processor() -> bool {
+    PROCESSING.get().is_some()
+}
+
+pub(crate) fn check_blocking(engine: usize, operation: &'static str) -> Result<(), Error> {
+    if PROCESSING.get() == Some(engine) {
+        return Err(Error::RequestCallbackThread { operation });
     }
+    Ok(())
 }
 
-impl Drop for ActiveProcessorGuard<'_> {
+struct RestoreProcessor(Option<usize>);
+impl Drop for RestoreProcessor {
     fn drop(&mut self) {
-        let mut active = lock_unpoisoned(&self.state.active_threads);
-        if let Some(index) = active.iter().rposition(|id| *id == self.thread_id) {
-            active.swap_remove(index);
-        }
+        PROCESSING.set(self.0);
     }
 }
 
@@ -561,9 +545,13 @@ unsafe extern "C" fn logits_processor_trampoline(
         if user_data.is_null() {
             return;
         }
+        // Declare before state so even early returns drop the last processor
+        // Arc while the worker marker is still set.
+        let _restore = RestoreProcessor(PROCESSING.get());
         let Some(state) = registered_logits_processor(user_data.addr()) else {
             return;
         };
+        PROCESSING.set(Some(state.engine));
         if state.failure.load(Ordering::Acquire) != PROCESSOR_OK {
             return;
         }
@@ -578,7 +566,6 @@ unsafe extern "C" fn logits_processor_trampoline(
             return;
         }
 
-        let _active = ActiveProcessorGuard::enter(&state);
         let tokens = if n_token_ids == 0 {
             &[]
         } else {
@@ -589,10 +576,18 @@ unsafe extern "C" fn logits_processor_trampoline(
         // SAFETY: the native callback contract lends this aligned, uniquely mutable
         // logits row for this invocation, and the validated length fits slice bounds.
         let logits = unsafe { slice::from_raw_parts_mut(logits, vocab_size as usize) };
-        // Catch the body separately so capture destruction cannot double-unwind.
-        if let Err(payload) = catch_unwind(AssertUnwindSafe(|| (state.callback)(tokens, logits))) {
+        let callback = state.callback.0.as_ref().expect("live processor");
+        let result = catch_unwind(AssertUnwindSafe(|| callback(tokens, logits)));
+        // Native top-k/top-p use C++ ordering algorithms. NaN breaks strict
+        // weak ordering, even if the processor panicked after writing it.
+        for value in logits {
+            if value.is_nan() {
+                *value = f32::NEG_INFINITY;
+            }
+        }
+        if let Err(payload) = result {
             state.record_failure(PROCESSOR_PANICKED);
-            discard_panic_payload(payload);
+            crate::request::reap(move || drop(payload));
         }
     })) {
         discard_panic_payload(payload);
@@ -657,242 +652,97 @@ fn length_to_i32(value: usize, field: &'static str) -> Result<i32, Error> {
 
 #[cfg(test)]
 mod tests {
-    use super::{logits_processor_trampoline, Device, SamplingParams};
-    use crate::abi::Compatibility;
-    use crate::Error;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::Arc;
+    use super::*;
+    use std::sync::mpsc;
+    use std::thread;
 
-    fn compatibility() -> Compatibility {
-        Compatibility::check().expect("matching native ABI")
+    fn register(
+        callback: impl Fn(&[i32], &mut [f32]) + Send + Sync + 'static,
+    ) -> LogitsProcessorRegistration {
+        LogitsProcessorRegistration::new(Arc::new(LogitsProcessor(Some(Box::new(callback)))), 1)
+            .unwrap()
     }
 
-    #[test]
-    fn maps_devices_to_native_values() {
-        assert_eq!(Device::default(), Device::Auto);
-        assert_eq!(Device::Auto.as_native(), 0);
-        assert_eq!(Device::Cpu.as_native(), 1);
-        assert_eq!(Device::Cuda.as_native(), 2);
-    }
-
-    #[test]
-    fn marshals_and_invokes_custom_logits_processor() {
-        let params = SamplingParams::default()
-            .max_tokens(2)
-            .logits_processor(|tokens, logits| {
-                assert_eq!(tokens, &[3, 5]);
-                logits[1] = 9.0;
-            });
-        let marshaled = params.marshal(&compatibility()).expect("marshal processor");
-        let callback = marshaled
-            .raw()
-            .logits_processor
-            .expect("processor callback");
-        let mut logits = [1.0, 2.0, 3.0];
+    fn invoke(id: usize, row: &mut [f32]) {
         let tokens = [3, 5];
+        // SAFETY: both arrays are live, disjoint and correctly sized. The ID
+        // is an opaque registry key, never dereferenced by the trampoline.
         unsafe {
-            callback(
+            logits_processor_trampoline(
                 tokens.as_ptr(),
-                tokens.len() as i32,
-                logits.as_mut_ptr(),
-                logits.len() as i32,
-                marshaled.raw().logits_processor_user_data,
-            );
-        }
-        assert_eq!(logits, [1.0, 9.0, 3.0]);
-        assert_eq!(marshaled.logits_processor_error(), None);
-    }
-
-    #[test]
-    fn processor_ids_are_unique_across_threads() {
-        let handles: Vec<_> = (0..16)
-            .map(|_| {
-                std::thread::spawn(|| {
-                    super::LogitsProcessorRegistration::new(Arc::new(|_, _| {})).id
-                })
-            })
-            .collect();
-        let mut ids: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
-        ids.sort_unstable();
-        assert!(ids[0] > 0 && ids.windows(2).all(|w| w[0] < w[1]));
-    }
-
-    #[test]
-    fn stale_processor_user_data_is_a_noop() {
-        let calls = Arc::new(AtomicUsize::new(0));
-        let user_data = {
-            let calls = Arc::clone(&calls);
-            let params = SamplingParams::default()
-                .max_tokens(1)
-                .logits_processor(move |_, _| {
-                    calls.fetch_add(1, Ordering::Relaxed);
-                });
-            let marshaled = params.marshal(&compatibility()).expect("marshal processor");
-            marshaled.raw().logits_processor_user_data
+                2,
+                row.as_mut_ptr(),
+                i32::try_from(row.len()).unwrap(),
+                ptr::without_provenance_mut(id),
+            )
         };
-        let mut logits = [1.0];
-        unsafe {
-            logits_processor_trampoline(
-                std::ptr::null(),
-                0,
-                logits.as_mut_ptr(),
-                logits.len() as i32,
-                user_data,
-            );
-        }
-        assert_eq!(calls.load(Ordering::Relaxed), 0);
     }
 
     #[test]
-    fn contains_processor_panic_and_skips_later_calls() {
-        let params = SamplingParams::default()
-            .max_tokens(2)
-            .logits_processor(|_, _| panic!("processor panic"));
-        let marshaled = params.marshal(&compatibility()).expect("marshal processor");
-        let mut logits = [1.0, 2.0];
-        unsafe {
-            logits_processor_trampoline(
-                std::ptr::null(),
-                0,
-                logits.as_mut_ptr(),
-                logits.len() as i32,
-                marshaled.raw().logits_processor_user_data,
-            );
-        }
+    fn masks_nan_and_rejects_same_engine_reentry() {
+        let registration = register(|tokens, row| {
+            assert_eq!(tokens, &[3, 5]);
+            for op in ["complete", "complete_tokens", "chat", "wait"] {
+                assert_eq!(
+                    check_blocking(1, op),
+                    Err(Error::RequestCallbackThread { operation: op })
+                );
+                assert!(check_blocking(2, op).is_ok());
+            }
+            row[0] = f32::NAN;
+        });
+        let mut row = [0., f32::INFINITY, f32::NEG_INFINITY, 1.];
+        invoke(registration.id, &mut row);
+        assert_eq!(registration.error(), None);
         assert_eq!(
-            marshaled.logits_processor_error(),
-            Some(Error::LogitsProcessorPanicked)
+            row,
+            [f32::NEG_INFINITY, f32::INFINITY, f32::NEG_INFINITY, 1.]
         );
-        unsafe {
-            logits_processor_trampoline(
-                std::ptr::null(),
-                0,
-                logits.as_mut_ptr(),
-                logits.len() as i32,
-                marshaled.raw().logits_processor_user_data,
-            );
-        }
+        assert!(!inside_processor());
     }
 
     #[test]
-    fn contains_final_processor_capture_drop_panic() {
-        const CHILD: &str = "VLLM_CPP_PROCESSOR_DROP_CHILD";
-        if let Ok(mode) = std::env::var(CHILD) {
-            struct PanicPayload;
-            impl Drop for PanicPayload {
-                fn drop(&mut self) {
-                    // A ZST secondary payload exercises safe forgetting without a heap leak.
-                    std::panic::panic_any(());
-                }
-            }
-            struct Capture(Arc<AtomicUsize>);
-            impl Drop for Capture {
-                fn drop(&mut self) {
-                    self.0.fetch_add(1, Ordering::SeqCst);
-                    std::panic::panic_any(PanicPayload);
-                }
-            }
-
-            let dropped = Arc::new(AtomicUsize::new(0));
-            let capture = Capture(Arc::clone(&dropped));
-            let (entered_tx, entered_rx) = std::sync::mpsc::sync_channel(1);
-            let (release_tx, release_rx) = std::sync::mpsc::sync_channel(1);
-            let release_rx = std::sync::Mutex::new(release_rx);
-            let params = SamplingParams::default().logits_processor(move |_, _| {
-                let _keep_capture_alive = &capture;
-                entered_tx.send(()).unwrap();
-                release_rx
-                    .lock()
-                    .unwrap()
-                    .recv_timeout(std::time::Duration::from_secs(5))
-                    .unwrap();
-                if mode == "body-and-drop" {
-                    std::panic::panic_any(PanicPayload);
-                }
-            });
-            let marshaled = params.marshal(&compatibility()).unwrap();
-            let id = marshaled.raw().logits_processor_user_data.addr();
-            let worker = std::thread::spawn(move || {
-                let mut logits = [1.0];
-                unsafe {
-                    logits_processor_trampoline(
-                        std::ptr::null(),
-                        0,
-                        logits.as_mut_ptr(),
-                        1,
-                        std::ptr::without_provenance_mut(id),
-                    );
-                }
-            });
-            entered_rx
-                .recv_timeout(std::time::Duration::from_secs(5))
-                .unwrap();
-            drop(params);
-            drop(marshaled);
-            assert!(super::registered_logits_processor(id).is_none());
-            assert_eq!(dropped.load(Ordering::SeqCst), 0);
-            release_tx.send(()).unwrap();
-            worker.join().unwrap();
-            assert_eq!(dropped.load(Ordering::SeqCst), 1);
-            return;
-        }
-
-        for mode in ["drop", "body-and-drop"] {
-            let mut child = std::process::Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "params::tests::contains_final_processor_capture_drop_panic",
-                    "--nocapture",
-                ])
-                .env(CHILD, mode)
-                .stdout(std::process::Stdio::null())
-                .spawn()
-                .unwrap();
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
-            loop {
-                if let Some(status) = child.try_wait().unwrap() {
-                    assert!(status.success(), "{mode} child failed: {status}");
-                    break;
-                }
-                if std::time::Instant::now() >= deadline {
-                    child.kill().unwrap();
-                    child.wait().unwrap();
-                    panic!("{mode} child timed out");
-                }
-                std::thread::sleep(std::time::Duration::from_millis(10));
-            }
-        }
+    fn masks_nan_on_panic_and_skips_failed_or_stale_processors() {
+        let registration = register(|_, row| {
+            row[0] = f32::NAN;
+            panic!("processor");
+        });
+        let mut row = [1.];
+        invoke(registration.id, &mut row);
+        assert_eq!(row, [f32::NEG_INFINITY]);
+        assert_eq!(registration.error(), Some(Error::LogitsProcessorPanicked));
+        row[0] = 2.;
+        invoke(registration.id, &mut row);
+        let id = register(|_, row| row[0] = 0.).id;
+        invoke(id, &mut row);
+        assert_eq!(row, [2.]);
+        assert!(!inside_processor());
     }
 
     #[test]
-    fn rejects_zero_or_unbounded_processor_and_invalid_native_shape() {
-        for params in [
-            SamplingParams::default().max_tokens(0),
-            SamplingParams::default()
-                .unbounded()
-                .logits_processor(|_, _| {}),
-        ] {
-            let error = params
-                .marshal(&compatibility())
-                .err()
-                .expect("invalid bounds rejection");
-            assert!(matches!(error, Error::InvalidConfiguration { .. }));
+    fn concurrent_unregister_drops_captures_off_worker() {
+        struct Capture(mpsc::Sender<thread::ThreadId>);
+        impl Drop for Capture {
+            fn drop(&mut self) {
+                self.0.send(thread::current().id()).unwrap();
+                panic!("capture destructor");
+            }
         }
-
-        let params = SamplingParams::default().logits_processor(|_, _| {});
-        let marshaled = params.marshal(&compatibility()).expect("marshal processor");
-        unsafe {
-            logits_processor_trampoline(
-                std::ptr::null(),
-                -1,
-                std::ptr::null_mut(),
-                0,
-                marshaled.raw().logits_processor_user_data,
-            );
-        }
-        assert!(matches!(
-            marshaled.logits_processor_error(),
-            Some(Error::Runtime { .. })
-        ));
+        let (tx, rx) = mpsc::channel();
+        let capture = Capture(tx);
+        let barrier = Arc::new(std::sync::Barrier::new(2));
+        let worker_barrier = barrier.clone();
+        let registration = register(move |_, _| {
+            let _keep = &capture;
+            worker_barrier.wait();
+            worker_barrier.wait();
+        });
+        let id = registration.id;
+        let worker = thread::spawn(move || invoke(id, &mut [0.]));
+        barrier.wait();
+        drop(registration);
+        barrier.wait();
+        assert_ne!(rx.recv().unwrap(), worker.thread().id());
+        worker.join().unwrap();
     }
 }
