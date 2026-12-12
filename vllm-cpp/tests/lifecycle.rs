@@ -93,19 +93,25 @@ fn blocking_and_streaming_complete_with_the_same_text() {
     assert_eq!(streamed, result.text);
 }
 
+fn pause_before_terminal() -> (SamplingParams, mpsc::Sender<()>) {
+    let (release, resume) = mpsc::channel();
+    let resume = Mutex::new(resume);
+    let calls = AtomicUsize::new(0);
+    let params = greedy(8).with_logits_processor(move |_, _| {
+        // Delivery can coalesce deltas all the way to the terminal event.
+        // The depth-two scheduler can publish the first delta while the third
+        // sampling call waits, but cannot complete before the test releases it.
+        if calls.fetch_add(1, Ordering::Relaxed) == 2 {
+            let _ = resume.lock().unwrap().recv();
+        }
+    });
+    (params, release)
+}
+
 #[test]
 fn cancelling_in_the_first_nonterminal_callback_is_not_completion() {
     let engine = engine();
-    let (release, resume) = mpsc::channel::<()>();
-    let resume = Mutex::new(Some(resume));
-    let calls = AtomicUsize::new(0);
-    let params = greedy(8).with_logits_processor(move |_, _| {
-        // The native async scheduler can sample two batches before delivery.
-        // Park the third so the request cannot finish before cancellation.
-        if calls.fetch_add(1, Ordering::Relaxed) == 2 {
-            let _ = resume.lock().unwrap().take().unwrap().recv();
-        }
-    });
+    let (params, release) = pause_before_terminal();
     let (publish, handle) = mpsc::channel::<Request>();
     let (report, result) = mpsc::channel();
     let mut gate = Some(release);
@@ -268,8 +274,15 @@ fn request_outcomes_are_stable_after_wait() {
         (Some(false), RequestOutcome::StoppedByCallback),
         (Some(true), RequestOutcome::StoppedByCallback),
     ] {
+        let (params, mut release) = if stop == Some(false) {
+            let (params, release) = pause_before_terminal();
+            (params, Some(release))
+        } else {
+            (greedy(3), None)
+        };
         let mut request = engine
-            .submit("a", &greedy(3), move |event| {
+            .submit("a", &params, move |event| {
+                drop(release.take());
                 if stop == Some(event.finished) {
                     StreamControl::Stop
                 } else {
@@ -292,9 +305,10 @@ fn dropping_a_live_request_cancels_and_joins_delivery() {
     let (release, resume) = mpsc::channel::<()>();
     let (drop_sender, dropped) = mpsc::channel();
     let probe = DropProbe(drop_sender);
+    let (params, resume_decode) = pause_before_terminal();
     let mut first = true;
     let request = engine
-        .submit("a", &greedy(8), move |event| {
+        .submit("a", &params, move |event| {
             let _keep_alive = &probe;
             if first {
                 first = false;
@@ -311,6 +325,7 @@ fn dropping_a_live_request_cancels_and_joins_delivery() {
         thread::current().id()
     });
     drop(release);
+    drop(resume_decode);
     let drop_thread = dropper.join().unwrap();
     assert!(!finished);
     assert!(!was_done);
