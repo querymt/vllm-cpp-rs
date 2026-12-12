@@ -9,6 +9,7 @@ use vllm_cpp_sys as ffi;
 /// remains stable, cloneable, and comparable.
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[non_exhaustive]
+#[cfg(feature = "hf")]
 pub enum HuggingFaceError {
     /// A repository, revision, or filename is invalid.
     InvalidInput { message: String },
@@ -22,6 +23,7 @@ pub enum HuggingFaceError {
     Io { message: String },
 }
 
+#[cfg(feature = "hf")]
 impl fmt::Display for HuggingFaceError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -36,6 +38,7 @@ impl fmt::Display for HuggingFaceError {
     }
 }
 
+#[cfg(feature = "hf")]
 impl std::error::Error for HuggingFaceError {}
 
 /// An error returned by the safe vllm.cpp wrapper.
@@ -74,6 +77,7 @@ pub enum Error {
     /// A Rust-side parameter cannot be represented by the native API.
     InvalidConfiguration { message: String },
     /// JSON serialization or parsing failed.
+    #[cfg(feature = "serde")]
     Json {
         context: &'static str,
         message: String,
@@ -110,6 +114,7 @@ impl fmt::Display for Error {
             Self::InvalidConfiguration { message } => {
                 write!(f, "invalid configuration: {message}")
             }
+            #[cfg(feature = "serde")]
             Self::Json { context, message } => write!(f, "{context}: {message}"),
         }
     }
