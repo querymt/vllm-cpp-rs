@@ -689,6 +689,7 @@ impl VideoMuxParams {
         self
     }
 }
+
 type DynLogitsProcessor = dyn Fn(&[i32], &mut [f32]) + Send + Sync + 'static;
 
 struct LogitsProcessor(Option<Box<DynLogitsProcessor>>);
@@ -698,8 +699,7 @@ impl Drop for LogitsProcessor {
         // Request free joins delivery, not sampling. An in-flight invocation
         // can release the last Arc and its captures may own the engine itself.
         if inside_processor() {
-            let callback = self.0.take();
-            crate::request::reap(move || drop(callback));
+            crate::request::defer_drop(self.0.take());
         }
     }
 }
@@ -737,17 +737,17 @@ impl StringList {
 #[derive(Clone, Debug)]
 #[must_use]
 pub struct SamplingParams {
-    pub(crate) raw: ffi::vllm_sampling_params,
+    raw: ffi::vllm_sampling_params,
     stop: StringList,
     constraint: Option<Arc<CString>>,
     choices: StringList,
     processor: Option<Arc<LogitsProcessor>>,
 }
 
-// SAFETY: all pointers refer to immutable shared allocations, static
-// data or lifetime-bound samples. Native reads them only during a call.
+// SAFETY: the string buffers and pointer arrays are immutable and Arc-owned;
+// the shared processor is Send + Sync and has no user_data until submission.
 unsafe impl Send for SamplingParams {}
-// SAFETY: shared access never mutates the raw struct or its pointees.
+// SAFETY: each request gets its own raw copy and processor registration.
 unsafe impl Sync for SamplingParams {}
 
 impl Default for SamplingParams {
@@ -1077,10 +1077,10 @@ unsafe extern "C" fn logits_processor_trampoline(
         }
         if let Err(payload) = result {
             state.record_failure(PROCESSOR_PANICKED);
-            crate::request::reap(move || drop(payload));
+            crate::request::defer_drop(payload);
         }
     })) {
-        discard_panic_payload(payload);
+        crate::request::defer_drop(payload);
     }
 }
 
@@ -1088,12 +1088,6 @@ fn valid_slice_layout<T>(pointer: *const T, length: usize) -> bool {
     !pointer.is_null()
         && (pointer as usize) % align_of::<T>() == 0
         && length <= (isize::MAX as usize) / size_of::<T>()
-}
-
-fn discard_panic_payload(payload: Box<dyn std::any::Any + Send>) {
-    if let Err(payload) = catch_unwind(AssertUnwindSafe(|| drop(payload))) {
-        std::mem::forget(payload);
-    }
 }
 
 fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -1116,11 +1110,43 @@ mod tests {
     use std::sync::mpsc;
     use std::thread;
 
+    #[test]
+    fn clones_keep_string_arrays_alive_and_constraints_exclusive() {
+        let params = SamplingParams::default()
+            .with_stop("end")
+            .unwrap()
+            .with_structured_output(StructuredOutput::Choice(vec!["a".into(), "b".into()]))
+            .unwrap();
+        let copy = params.clone();
+        let changed = params
+            .with_stop("done")
+            .unwrap()
+            .with_structured_output(StructuredOutput::JsonObject)
+            .unwrap();
+        assert_eq!(changed.raw.n_stop, 2);
+        assert!(changed.raw.structured_choice.is_null());
+        drop(changed);
+        assert_eq!(copy.raw.n_stop, 1);
+        assert_eq!(copy.raw.n_structured_choice, 2);
+        // SAFETY: copy owns the one stop and two choice pointers and all
+        // three terminated strings. Read through the same arrays C receives.
+        unsafe {
+            assert_eq!(std::ffi::CStr::from_ptr(*copy.raw.stop), c"end");
+            assert_eq!(
+                std::ffi::CStr::from_ptr(*copy.raw.structured_choice.add(1)),
+                c"b"
+            );
+        }
+    }
+
     fn register(
         callback: impl Fn(&[i32], &mut [f32]) + Send + Sync + 'static,
     ) -> LogitsProcessorRegistration {
-        LogitsProcessorRegistration::new(Arc::new(LogitsProcessor(Some(Box::new(callback)))), 1)
-            .unwrap()
+        let params = SamplingParams::default()
+            .with_max_tokens(0)
+            .with_logits_processor(callback);
+        let (_, registration) = params.for_request(1).unwrap();
+        registration.unwrap()
     }
 
     fn invoke(id: usize, row: &mut [f32]) {
