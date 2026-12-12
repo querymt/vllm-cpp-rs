@@ -310,7 +310,9 @@ fn link_system(out: &Path, macos: bool) {
 fn link_static(vllm: &str, blake3: &str) {
     // Native backend and op registrars have no direct callers to pull them in.
     println!("cargo:rustc-link-lib=static:+whole-archive={vllm}");
-    println!("cargo:rustc-link-lib=static={blake3}");
+    // Otherwise rustc bundles these objects into the rlib, which GNU ld can scan
+    // before seeing vllm's references in the separately extracted whole archive.
+    println!("cargo:rustc-link-lib=static:+whole-archive={blake3}");
 }
 
 fn link_search(dir: &Path) {
