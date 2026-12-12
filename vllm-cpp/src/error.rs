@@ -69,7 +69,7 @@ pub enum Error {
     CallbackPanicked,
     /// A custom logits processor panicked.
     LogitsProcessorPanicked,
-    /// A request operation was attempted from that request's callback thread.
+    /// Blocking from a request's own callback or its engine's logits processor.
     RequestCallbackThread { operation: &'static str },
     /// A Rust-side parameter cannot be represented by the native API.
     InvalidConfiguration { message: String },
@@ -105,10 +105,7 @@ impl fmt::Display for Error {
             Self::CallbackPanicked => write!(f, "asynchronous request callback panicked"),
             Self::LogitsProcessorPanicked => write!(f, "custom logits processor panicked"),
             Self::RequestCallbackThread { operation } => {
-                write!(
-                    f,
-                    "cannot {operation} a request from its own callback thread"
-                )
+                write!(f, "cannot block in {operation} from this callback thread")
             }
             Self::InvalidConfiguration { message } => {
                 write!(f, "invalid configuration: {message}")
@@ -125,7 +122,7 @@ pub(crate) fn status_result(status: ffi::vllm_status) -> Result<(), Error> {
         return Ok(());
     }
 
-    // The native diagnostic is thread-local and valid only until the next C API
+    // SAFETY: the diagnostic is a thread-local C string valid until the next API
     // call on this thread, so copy it before doing any other FFI work.
     let message = unsafe {
         let pointer = ffi::vllm_last_error();
