@@ -80,7 +80,9 @@ jobs:
         with:
           cache-directories: ~/.cache/ccache
       - run: cargo test --locked --workspace --all-targets
-      # Tiny-model lifecycle tests: add the fixture/test step here when available.
+      - name: Test offline native text lifecycle
+        if: hashFiles('vllm-cpp/tests/tiny_model_smoke.rs') != ''
+        run: VLLM_CPP_CPU_THREADS=2 cargo test --locked -p vllm-cpp --test tiny_model_smoke -- --nocapture
 
   link-modes:
     runs-on: ubuntu-24.04
