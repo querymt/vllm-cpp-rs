@@ -1,412 +1,336 @@
-#[path = "src/build_config.rs"]
-mod build_config;
-#[path = "src/build_support.rs"]
-mod build_support;
-
 use std::env;
+use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use build_config::{
-    BuildPlan, CudaComponent, Environment, Features, FsProbe, Inputs, LinkRequirement, Target,
-};
-use build_support::{
-    cmake_cache_path, find_installed_library_dir, require_library_file, shared_library_name,
-};
-
-const RERUN_ENV: &[&str] = &[
-    "CMAKE_BUILD_PARALLEL_LEVEL",
-    "CMAKE_GENERATOR",
-    "CMAKE_GENERATOR_PLATFORM",
-    "CMAKE_GENERATOR_TOOLSET",
-    "CMAKE_PREFIX_PATH",
-    "VLLM_CPP_ROOT",
-    "VLLM_CPP_LIB_DIR",
-    "VLLM_CPP_BLAKE3_LIB_DIR",
-    "VLLM_CPP_CUDA_ARCHITECTURES",
-    "VLLM_CPP_CUTLASS_DIR",
-    "MLX_ROOT",
-    "VLLM_CPP_SANITIZE",
-    "CUDA_PATH",
-    "CUDA_HOME",
-    "CUDAToolkit_ROOT",
-    "CC",
-    "CFLAGS",
-    "CXX",
-    "CXXFLAGS",
-];
+const SHARED: bool = cfg!(feature = "dynamic-link");
+const CUDA: bool = cfg!(feature = "cuda");
+const CUTLASS: bool = cfg!(feature = "cuda-cutlass");
+const TRITON: bool = cfg!(feature = "triton-aot");
+const VULKAN: bool = cfg!(feature = "vulkan");
+const METAL: bool = cfg!(feature = "metal");
+const MLX: bool = cfg!(feature = "mlx");
 
 fn main() {
-    for path in [
-        "build.rs",
-        "src/build_config.rs",
-        "src/build_support.rs",
-        "vllm.cpp/CMakeLists.txt",
-        "vllm.cpp/cmake",
-        "vllm.cpp/include",
-        "vllm.cpp/src",
-        "vllm.cpp/tests/vt/test_rocm_backend.cpp",
-        "vllm.cpp/triton_kernels",
-        "vllm.cpp/scripts/triton-aot-compile.py",
-        "vllm.cpp/third_party/blake3",
-        "vllm.cpp/third_party/doctest/doctest.h",
-        "vllm.cpp/third_party/minja",
-        "vllm.cpp/third_party/nlohmann",
-        "vllm.cpp/third_party/vulkan",
-    ] {
-        println!("cargo:rerun-if-changed={path}");
+    watch("build.rs");
+    if build_env("DOCS_RS").is_some() {
+        return;
     }
-    for name in RERUN_ENV {
+
+    let system = cfg!(feature = "system");
+    assert!(
+        system != cfg!(feature = "bundled"),
+        "enable exactly one of `bundled` and `system` (disable default features for `system`)"
+    );
+    let os = env::var("CARGO_CFG_TARGET_OS").unwrap();
+    let arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap();
+    assert!(
+        matches!(
+            (os.as_str(), arch.as_str()),
+            ("linux", "x86_64" | "aarch64") | ("macos", "aarch64")
+        ),
+        "vllm-cpp-sys supports Linux x86_64/aarch64 and macOS arm64, not {os}/{arch}"
+    );
+    let macos = os == "macos";
+    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+
+    assert!(
+        !(system && (CUDA || VULKAN || METAL)),
+        "backend features only configure bundled builds; configure the system library separately"
+    );
+    if system {
+        link_system(&out, macos);
+    } else {
+        // Upstream's Vulkan loader opens libvulkan.so.1 at runtime.
+        assert!(!(VULKAN && macos), "the `vulkan` feature requires Linux");
+        build_bundled(&out);
+    }
+
+    if !SHARED {
+        if macos {
+            println!("cargo:rustc-link-lib=c++");
+            if METAL {
+                println!("cargo:rustc-link-lib=framework=Metal");
+                println!("cargo:rustc-link-lib=framework=Foundation");
+            }
+        } else {
+            for lib in ["stdc++", "pthread", "dl"] {
+                println!("cargo:rustc-link-lib={lib}");
+            }
+        }
+    }
+}
+
+fn build_bundled(out: &Path) {
+    let source = Path::new("vllm.cpp");
+    assert!(
+        source.join("CMakeLists.txt").is_file(),
+        "vllm.cpp source is missing; run `git submodule update --init --recursive`"
+    );
+    for input in [
+        "CMakeLists.txt",
+        "cmake",
+        "include",
+        "src",
+        "tests/vt/test_rocm_backend.cpp",
+        "third_party",
+    ] {
+        watch(source.join(input));
+    }
+    if TRITON {
+        watch(source.join("triton_kernels"));
+        watch(source.join("scripts/triton-aot-compile.py"));
+    }
+    for name in [
+        "CMAKE_BUILD_PARALLEL_LEVEL",
+        "CMAKE_GENERATOR",
+        "CMAKE_GENERATOR_PLATFORM",
+        "CMAKE_GENERATOR_TOOLSET",
+        "CMAKE_PREFIX_PATH",
+        "CC",
+        "CFLAGS",
+        "CXX",
+        "CXXFLAGS",
+    ] {
         println!("cargo:rerun-if-env-changed={name}");
     }
 
-    if env::var_os("DOCS_RS").is_some() {
-        return;
+    // The generator expression keeps multi-config generators from appending /Release.
+    let lib_dir = out.join("lib");
+    let output = lib_dir.join("$<0:>");
+    let mut cmake = cmake::Config::new(source);
+    cmake
+        .profile("Release")
+        .build_target(if SHARED { "vllm_shared" } else { "vllm" })
+        .define("CMAKE_ARCHIVE_OUTPUT_DIRECTORY", &output)
+        .define("CMAKE_LIBRARY_OUTPUT_DIRECTORY", &output)
+        .define("CMAKE_BUILD_WITH_INSTALL_RPATH", "ON");
+
+    for name in [
+        "VLLM_CPP_BUILD_TESTS",
+        "VLLM_CPP_BUILD_EXAMPLES",
+        "VLLM_CPP_SERVER",
+        "VLLM_CPP_HIP",
+        "VLLM_CPP_TENSTORRENT",
+        "VLLM_CPP_LITERAL_STATIC",
+        "VLLM_CPP_BENCH_PROFILE_CONTROL",
+    ] {
+        cmake.define(name, "OFF");
     }
-
-    let inputs = build_inputs();
-    let plan = build_config::plan(&inputs, &FsProbe).unwrap_or_else(|error| panic!("{error}"));
-    let sanitizer = sanitizer_config(inputs.features.bundled);
-    let system_root = inputs.features.system.then(validate_system_root);
-    let cmake_cache = if inputs.features.bundled {
-        Some(build_bundled(&plan))
-    } else {
-        link_system(system_root.as_deref().expect("system root was validated"));
-        None
-    };
-    emit_link_requirements(&plan, cmake_cache.as_deref());
-    link_sanitizer_runtimes(sanitizer.as_deref());
-}
-
-fn build_inputs() -> Inputs {
-    Inputs {
-        features: Features {
-            bundled: cfg!(feature = "bundled"),
-            system: cfg!(feature = "system"),
-            dynamic_link: cfg!(feature = "dynamic-link"),
-            cuda: cfg!(feature = "cuda"),
-            cuda_cutlass: cfg!(feature = "cuda-cutlass"),
-            triton_aot: cfg!(feature = "triton-aot"),
-            vulkan: cfg!(feature = "vulkan"),
-            metal: cfg!(feature = "metal"),
-            mlx: cfg!(feature = "mlx"),
-        },
-        target: Target {
-            triple: required_env("TARGET"),
-            os: required_env("CARGO_CFG_TARGET_OS"),
-            arch: required_env("CARGO_CFG_TARGET_ARCH"),
-        },
-        environment: Environment {
-            cuda_architectures: env::var("VLLM_CPP_CUDA_ARCHITECTURES").ok(),
-            cutlass_dir: env::var_os("VLLM_CPP_CUTLASS_DIR").map(PathBuf::from),
-            mlx_root: env::var_os("MLX_ROOT").map(PathBuf::from),
-            sanitizer: env::var("VLLM_CPP_SANITIZE").ok(),
-        },
+    for (name, enabled) in [
+        ("VLLM_CPP_CUDA", CUDA),
+        ("VLLM_CPP_METAL", METAL),
+        ("VLLM_CPP_VULKAN", VULKAN),
+        ("VLLM_CPP_MLX", MLX),
+        ("VLLM_CPP_TRITON", TRITON),
+    ] {
+        cmake.define(name, if enabled { "ON" } else { "OFF" });
     }
-}
-
-fn build_bundled(plan: &BuildPlan) -> PathBuf {
-    let source = Path::new("vllm.cpp");
-    if !source.join("CMakeLists.txt").is_file() {
-        config_error(
-            "vllm.cpp source is missing; initialize it with `git submodule update --init --recursive`",
-        );
+    if CUDA {
+        configure_cuda(&mut cmake, out);
     }
-
-    let out_dir = PathBuf::from(required_env("OUT_DIR"));
-    let mut config = cmake::Config::new(source);
-    config.profile("Release");
-    for (name, value) in &plan.cmake_defines {
-        config.define(name, value);
-    }
-    if !cfg!(feature = "cuda-cutlass") {
-        config.define(
-            "VLLM_CPP_CUTLASS_DIR",
-            out_dir.join("disabled-cutlass-feature"),
-        );
-    }
-
-    let dynamic_link = cfg!(feature = "dynamic-link");
-    let vllm_artifact = if dynamic_link {
-        shared_library_name("vllm", &required_env("CARGO_CFG_TARGET_OS"))
-            .unwrap_or_else(|error| config_error(error))
-    } else {
-        static_library_name("vllm")
-    };
-
-    let install = config.build();
-    let installed_lib_dir =
-        find_installed_library_dir(&install, &vllm_artifact).unwrap_or_else(|error| {
-            config_error(format!(
-                "failed to select bundled library directory: {error}"
-            ))
-        });
-    let vllm = require_library_file(
-        &installed_lib_dir,
-        &vllm_artifact,
-        if dynamic_link {
-            "bundled dynamic vllm"
-        } else {
-            "bundled static vllm"
-        },
-    )
-    .unwrap_or_else(|error| config_error(error));
-    println!("cargo:rerun-if-changed={}", vllm.display());
-    println!(
-        "cargo:rustc-link-search=native={}",
-        installed_lib_dir.display()
-    );
-
-    if dynamic_link {
-        println!("cargo:rustc-link-lib=dylib=vllm");
-    } else {
-        let blake3 = find_unique_file(
-            &out_dir.join("build"),
-            static_library_name("blake3_vendored"),
-        )
-        .unwrap_or_else(|error| {
-            config_error(format!(
-                "failed to locate blake3_vendored build archive: {error}"
-            ))
-        });
-        println!("cargo:rerun-if-changed={}", blake3.display());
-        println!(
-            "cargo:rustc-link-search=native={}",
-            blake3.parent().expect("library has a parent").display()
-        );
-        println!("cargo:rustc-link-lib=static:+whole-archive=vllm");
-        println!("cargo:rustc-link-lib=static=blake3_vendored");
-    }
-
-    let cache = out_dir.join("build/CMakeCache.txt");
-    if !cache.is_file() {
-        config_error(format!(
-            "CMake did not produce the expected cache at {}",
-            cache.display()
-        ));
-    }
-    println!("cargo:rerun-if-changed={}", cache.display());
-    cache
-}
-
-fn validate_system_root() -> PathBuf {
-    let root = required_path("VLLM_CPP_ROOT");
-    let header = root.join("include/vllm.h");
-    if !header.is_file() {
-        config_error(format!(
-            "VLLM_CPP_ROOT must contain include/vllm.h; missing {}",
-            header.display()
-        ));
-    }
-    println!("cargo:rerun-if-changed={}", header.display());
-    root
-}
-
-fn link_system(root: &Path) {
-    let dynamic_link = cfg!(feature = "dynamic-link");
-    let vllm_artifact = if dynamic_link {
-        shared_library_name("vllm", &required_env("CARGO_CFG_TARGET_OS"))
-            .unwrap_or_else(|error| config_error(error))
-    } else {
-        static_library_name("vllm")
-    };
-    let lib_dir = system_library_dir(root, &vllm_artifact);
-    let vllm = require_library_file(
-        &lib_dir,
-        &vllm_artifact,
-        if dynamic_link {
-            "system dynamic vllm"
-        } else {
-            "system static vllm"
-        },
-    )
-    .unwrap_or_else(|error| config_error(error));
-    println!("cargo:rerun-if-changed={}", vllm.display());
-
-    if dynamic_link {
-        println!("cargo:rustc-link-search=native={}", lib_dir.display());
-        println!("cargo:rustc-link-lib=dylib=vllm");
-        return;
-    }
-
-    let blake3_lib_dir = env::var_os("VLLM_CPP_BLAKE3_LIB_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| lib_dir.clone());
-    if !blake3_lib_dir.is_dir() {
-        config_error(format!(
-            "VLLM_CPP_BLAKE3_LIB_DIR does not exist: {}",
-            blake3_lib_dir.display()
-        ));
-    }
-    let blake3 = require_library_file(
-        &blake3_lib_dir,
-        &static_library_name("blake3_vendored"),
-        "system static blake3_vendored; provision it separately and set VLLM_CPP_BLAKE3_LIB_DIR, or use `system,dynamic-link`",
-    )
-    .unwrap_or_else(|error| config_error(error));
-    println!("cargo:rerun-if-changed={}", blake3.display());
-    println!(
-        "cargo:rustc-link-search=native={}",
-        blake3_lib_dir.display()
-    );
-    if blake3_lib_dir != lib_dir {
-        println!("cargo:rustc-link-search=native={}", lib_dir.display());
-    }
-    println!("cargo:rustc-link-lib=static:+whole-archive=vllm");
-    println!("cargo:rustc-link-lib=static=blake3_vendored");
-}
-
-fn system_library_dir(root: &Path, expected_artifact: &str) -> PathBuf {
-    if let Some(lib_dir) = env::var_os("VLLM_CPP_LIB_DIR").map(PathBuf::from) {
-        if !lib_dir.is_dir() {
-            config_error(format!(
-                "VLLM_CPP_LIB_DIR does not exist: {}",
-                lib_dir.display()
-            ));
+    if MLX {
+        let root = build_env("MLX_ROOT").map(absolute_path);
+        if let Some(root) = &root {
+            // CMake checks the library and headers, but not the runtime shader library.
+            assert!(
+                root.join("lib/mlx.metallib").is_file() || root.join("mlx.metallib").is_file(),
+                "MLX_ROOT={} must provide mlx.metallib",
+                root.display()
+            );
         }
-        require_library_file(&lib_dir, expected_artifact, "VLLM_CPP_LIB_DIR override")
-            .unwrap_or_else(|error| config_error(error));
-        return lib_dir;
+        // Re-run find_library when MLX_ROOT changes instead of reusing the old path.
+        cmake
+            .configure_arg("-UMLX_LIBRARY")
+            .define("MLX_ROOT", root.as_deref().unwrap_or_else(|| Path::new("")));
     }
+    let sanitizer = build_env("VLLM_CPP_SANITIZE").unwrap_or_else(|| "OFF".into());
+    cmake.define("VLLM_CPP_SANITIZE", &sanitizer);
+    cmake.build();
 
-    find_installed_library_dir(root, expected_artifact).unwrap_or_else(|error| {
-        config_error(format!(
-            "failed to locate {expected_artifact} under {}: {error}",
+    link_search(&lib_dir);
+    if SHARED {
+        println!("cargo:rustc-link-lib=dylib=vllm");
+    } else {
+        link_static("vllm", "blake3_vendored");
+        if CUDA || MLX {
+            link_accelerator_dependencies(&out.join("build/CMakeCache.txt"));
+        }
+    }
+    for name in sanitizer.to_string_lossy().split(',') {
+        match name {
+            "address" => println!("cargo:rustc-link-lib=asan"),
+            "undefined" => println!("cargo:rustc-link-lib=ubsan"),
+            "thread" => println!("cargo:rustc-link-lib=tsan"),
+            _ => {}
+        }
+    }
+}
+
+fn configure_cuda(cmake: &mut cmake::Config, out: &Path) {
+    for name in ["CUDACXX", "CUDA_PATH", "CUDA_HOME", "CUDAToolkit_ROOT"] {
+        println!("cargo:rerun-if-env-changed={name}");
+    }
+    // Otherwise upstream silently builds for its default GPU (sm_121a).
+    let arch = build_env("VLLM_CPP_CUDA_ARCHITECTURES")
+        .filter(|value| !value.is_empty())
+        .expect("`cuda` requires VLLM_CPP_CUDA_ARCHITECTURES (for example 86)");
+    let cutlass = if CUTLASS {
+        let root = absolute_path(
+            build_env("VLLM_CPP_CUTLASS_DIR")
+                .expect("`cuda-cutlass` requires VLLM_CPP_CUTLASS_DIR pointing to CUTLASS >=4.5.0"),
+        );
+        // Upstream falls back to portable kernels if headers or eligible architectures are absent.
+        assert!(
+            root.join("include/cutlass/cutlass.h").is_file(),
+            "missing include/cutlass/cutlass.h under VLLM_CPP_CUTLASS_DIR={}",
             root.display()
-        ))
-    })
-}
-
-fn emit_link_requirements(plan: &BuildPlan, cmake_cache: Option<&Path>) {
-    for requirement in &plan.link_requirements {
-        match requirement {
-            LinkRequirement::Library(name) => {
-                println!("cargo:rustc-link-lib=dylib={name}");
-            }
-            LinkRequirement::Framework(name) => {
-                println!("cargo:rustc-link-lib=framework={name}");
-            }
-            LinkRequirement::NativeSearch(path) => {
-                println!("cargo:rustc-link-search=native={}", path.display());
-            }
-            LinkRequirement::CudaToolkit(component) => {
-                let cache = cmake_cache.unwrap_or_else(|| {
-                    config_error(
-                        "internal error: a CUDA link requirement has no bundled CMake cache",
-                    )
-                });
-                link_cuda_component(cache, *component);
-            }
-        }
-    }
-}
-
-fn link_cuda_component(cache: &Path, component: CudaComponent) {
-    let library = cmake_cache_path(cache, component.cmake_cache_key()).unwrap_or_else(|error| {
-        config_error(format!(
-            "failed to resolve CUDA component {} from CMake's CUDAToolkit result: {error}",
-            component.cargo_library()
-        ))
-    });
-    if !library.is_file() {
-        config_error(format!(
-            "CMake selected CUDA component {} at {}, but that file does not exist",
-            component.cargo_library(),
-            library.display()
-        ));
-    }
-    println!("cargo:rerun-if-changed={}", library.display());
-    println!(
-        "cargo:rustc-link-search=native={}",
-        library.parent().expect("library has a parent").display()
-    );
-    println!("cargo:rustc-link-lib=dylib={}", component.cargo_library());
-}
-
-fn sanitizer_config(bundled: bool) -> Option<String> {
-    let value = env::var_os("VLLM_CPP_SANITIZE")?;
-    let value = value
-        .into_string()
-        .unwrap_or_else(|_| config_error("VLLM_CPP_SANITIZE must be valid UTF-8"));
-    if value == "OFF" {
-        return None;
-    }
-    if !bundled {
-        config_error("VLLM_CPP_SANITIZE is supported only for bundled builds");
-    }
-    match value.as_str() {
-        "address" | "undefined" | "address,undefined" | "thread" => Some(value),
-        _ => config_error(format!(
-            "unsupported VLLM_CPP_SANITIZE value `{value}`; expected OFF, address, undefined, address,undefined, or thread"
-        )),
-    }
-}
-
-fn link_sanitizer_runtimes(sanitizer: Option<&str>) {
-    let Some(sanitizer) = sanitizer else {
-        return;
-    };
-    if sanitizer.split(',').any(|name| name == "address") {
-        println!("cargo:rustc-link-lib=dylib=asan");
-    }
-    if sanitizer.split(',').any(|name| name == "undefined") {
-        println!("cargo:rustc-link-lib=dylib=ubsan");
-    }
-    if sanitizer.split(',').any(|name| name == "thread") {
-        println!("cargo:rustc-link-lib=dylib=tsan");
-    }
-}
-
-fn required_env(name: &str) -> String {
-    env::var(name).unwrap_or_else(|_| config_error(format!("Cargo did not set required {name}")))
-}
-
-fn required_path(name: &str) -> PathBuf {
-    env::var_os(name)
-        .map(PathBuf::from)
-        .unwrap_or_else(|| config_error(format!("{name} must be set for `system` mode")))
-}
-
-fn config_error(message: impl AsRef<str>) -> ! {
-    panic!("{} {}", build_config::ERROR_PREFIX, message.as_ref())
-}
-
-fn static_library_name(stem: &str) -> String {
-    if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
-        format!("{stem}.lib")
+        );
+        assert!(
+            !arch
+                .to_string_lossy()
+                .split(';')
+                .all(|arch| matches!(arch, "103a" | "110")),
+            "`cuda-cutlass` has no upstream kernel for VLLM_CPP_CUDA_ARCHITECTURES={}",
+            arch.to_string_lossy()
+        );
+        watch(root.join("include"));
+        watch(root.join("tools/util/include"));
+        root
     } else {
-        format!("lib{stem}.a")
-    }
+        // Don't auto-enable CUTLASS from an upstream checkout's third_party directory.
+        out.join("disabled-cutlass-feature")
+    };
+    cmake
+        .define("VLLM_CPP_CUDA_ARCHITECTURES", arch)
+        .define("VLLM_CPP_CUTLASS_DIR", cutlass)
+        .define("VLLM_CPP_CUTLASS_FETCH", "OFF")
+        .define("VLLM_CPP_NCCL", "OFF")
+        .define("VLLM_CPP_MARLIN", "ON")
+        .define("VLLM_CPP_FLASH_ATTN", "ON")
+        .define("VLLM_CPP_TRITON_REGEN", "OFF")
+        .define("VLLM_CPP_TRITON_VENDORED_ARCH", "")
+        .define("VLLM_CPP_TRITON_TARGET", "");
 }
 
-fn find_unique_file(root: &Path, name: String) -> Result<PathBuf, String> {
-    let mut matches = Vec::new();
-    collect_named_files(root, &name, &mut matches).map_err(|error| error.to_string())?;
-    match matches.as_slice() {
-        [path] => Ok(path.clone()),
-        [] => Err(format!("{name} was not found below {}", root.display())),
-        _ => Err(format!(
-            "found multiple {name} files below {}: {}",
-            root.display(),
-            matches
-                .iter()
-                .map(|path| path.display().to_string())
-                .collect::<Vec<_>>()
-                .join(", ")
-        )),
-    }
-}
-
-fn collect_named_files(root: &Path, name: &str, matches: &mut Vec<PathBuf>) -> std::io::Result<()> {
-    for entry in fs::read_dir(root)? {
-        let entry = entry?;
-        let path = entry.path();
-        let file_type = entry.file_type()?;
-        if file_type.is_dir() {
-            collect_named_files(&path, name, matches)?;
-        } else if file_type.is_file() && entry.file_name() == name {
-            matches.push(path);
+fn link_accelerator_dependencies(cache: &Path) {
+    let contents = fs::read_to_string(cache)
+        .unwrap_or_else(|err| panic!("could not read {}: {err}", cache.display()));
+    let link = |key: &str, name: &str| {
+        let library = contents
+            .lines()
+            .filter_map(|line| line.split_once('='))
+            .find_map(|(entry, path)| (entry.split_once(':')?.0 == key).then(|| Path::new(path)))
+            .filter(|path| path.is_absolute() && path.is_file())
+            .unwrap_or_else(|| {
+                panic!(
+                    "CMake did not resolve {key} to a library in {}",
+                    cache.display()
+                )
+            });
+        watch(library);
+        link_search(library.parent().unwrap());
+        println!("cargo:rustc-link-lib=dylib={name}");
+    };
+    if CUDA {
+        link("CUDA_CUDART", "cudart");
+        link("CUDA_cublasLt_LIBRARY", "cublasLt");
+        if TRITON {
+            link("CUDA_cuda_driver_LIBRARY", "cuda");
         }
     }
-    Ok(())
+    if MLX {
+        link("MLX_LIBRARY", "mlx");
+    }
+}
+
+fn link_system(out: &Path, macos: bool) {
+    let root = absolute_path(build_env("VLLM_CPP_ROOT").expect("`system` requires VLLM_CPP_ROOT"));
+    watch_file(&root.join("include/vllm.h"));
+    let filename = match (SHARED, macos) {
+        (false, _) => "libvllm.a",
+        (true, false) => "libvllm.so",
+        (true, true) => "libvllm.dylib",
+    };
+    let lib_dir = if let Some(dir) = build_env("VLLM_CPP_LIB_DIR") {
+        absolute_path(dir)
+    } else {
+        let lib = root.join("lib");
+        let lib64 = root.join("lib64");
+        if lib64.join(filename).is_file() {
+            if lib.join(filename).is_file() {
+                assert_eq!(
+                    lib.join(filename).canonicalize().unwrap(),
+                    lib64.join(filename).canonicalize().unwrap(),
+                    "found {filename} in both lib and lib64; set VLLM_CPP_LIB_DIR"
+                );
+            }
+            lib64
+        } else {
+            lib
+        }
+    };
+    let vllm = lib_dir.join(filename);
+    watch_file(&vllm);
+    if SHARED {
+        link_search(&lib_dir);
+        println!("cargo:rustc-link-lib=dylib=vllm");
+    } else {
+        let blake3 = build_env("VLLM_CPP_BLAKE3_LIB_DIR")
+            .map(absolute_path)
+            .unwrap_or(lib_dir)
+            .join("libblake3_vendored.a");
+        assert!(
+            blake3.is_file(),
+            "missing {}; set VLLM_CPP_BLAKE3_LIB_DIR to the directory containing the matching BLAKE3 archive",
+            blake3.display()
+        );
+        watch(&blake3);
+
+        // rustc links archives by name. Give the two selected files private names so
+        // neither input directory can shadow the other archive in the search path.
+        for (src, name) in [
+            (&vllm, "vllm_cpp_sys_vllm"),
+            (&blake3, "vllm_cpp_sys_blake3"),
+        ] {
+            let dst = out.join(format!("lib{name}.a"));
+            fs::copy(src, &dst).unwrap_or_else(|err| {
+                panic!(
+                    "could not copy {} to {}: {err}",
+                    src.display(),
+                    dst.display()
+                )
+            });
+        }
+        link_search(out);
+        link_static("vllm_cpp_sys_vllm", "vllm_cpp_sys_blake3");
+    }
+}
+
+fn link_static(vllm: &str, blake3: &str) {
+    // Native backend and op registrars have no direct callers to pull them in.
+    println!("cargo:rustc-link-lib=static:+whole-archive={vllm}");
+    println!("cargo:rustc-link-lib=static={blake3}");
+}
+
+fn link_search(dir: &Path) {
+    println!("cargo:rustc-link-search=native={}", dir.display());
+}
+
+fn build_env(name: &str) -> Option<OsString> {
+    println!("cargo:rerun-if-env-changed={name}");
+    env::var_os(name)
+}
+
+fn absolute_path(path: OsString) -> PathBuf {
+    std::path::absolute(path).expect("could not resolve build input path")
+}
+
+fn watch(path: impl AsRef<Path>) {
+    println!("cargo:rerun-if-changed={}", path.as_ref().display());
+}
+
+fn watch_file(path: &Path) {
+    assert!(path.is_file(), "missing {}", path.display());
+    watch(path);
 }
