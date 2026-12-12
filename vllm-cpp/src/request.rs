@@ -378,9 +378,7 @@ pub(crate) fn start_reaper() -> Result<(), Error> {
             .name("vllm-request-reaper".to_owned())
             .spawn(move || {
                 for job in receiver {
-                    if let Err(payload) = catch_unwind(AssertUnwindSafe(job)) {
-                        std::mem::forget(payload);
-                    }
+                    job();
                 }
             })
             .map(|_| sender)
@@ -393,7 +391,11 @@ pub(crate) fn start_reaper() -> Result<(), Error> {
     }
 }
 
-pub(crate) fn reap(job: impl FnOnce() + Send + 'static) {
+pub(crate) fn defer_drop(value: impl Send + 'static) {
+    reap(move || drop_contained(value));
+}
+
+fn reap(job: impl FnOnce() + Send + 'static) {
     // Started before submission/registration. Never drop a live job on the
     // sending thread: it could release user_data before delivery joins.
     let Some(Ok(sender)) = REAPER.get() else {
