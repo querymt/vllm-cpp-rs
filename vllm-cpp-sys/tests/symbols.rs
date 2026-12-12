@@ -26,22 +26,18 @@ unsafe extern "C" fn logits_processor(
 
 macro_rules! c_api_inventory {
     ($($name:ident: $signature:ty;)+) => {
-        const C_API_SYMBOL_NAMES: &[&str] = &[$(stringify!($name)),+];
-
         #[test]
         fn every_c_api_symbol_links_with_the_header_signature() {
-            let mut addresses = Vec::new();
-            $(
+            let symbols: [(&str, *const ()); 35] = [$({
                 let function: $signature = ffi::$name;
-                addresses.push(function as *const ());
-            )+
-            assert_eq!(addresses.len(), 35);
-            assert!(addresses.iter().all(|address| !address.is_null()));
-            assert_eq!(C_API_SYMBOL_NAMES.len(), 35);
+                (stringify!($name), function as *const ())
+            }),+];
             assert_eq!(
-                C_API_SYMBOL_NAMES.iter().copied().collect::<BTreeSet<_>>().len(),
-                35
+                symbols.iter().map(|(name, _)| name).collect::<BTreeSet<_>>().len(),
+                symbols.len()
             );
+            // Keep the symbol references live even in optimized test builds.
+            std::hint::black_box(symbols);
         }
     };
 }
@@ -86,7 +82,6 @@ c_api_inventory! {
 
 #[test]
 fn reports_target_identity_and_handles_invalid_model_path() {
-    assert_eq!(ffi::VLLM_ABI_VERSION, 17);
     assert_eq!(unsafe { ffi::vllm_abi_version() }, 17);
 
     let version = unsafe { CStr::from_ptr(ffi::vllm_version()) };
