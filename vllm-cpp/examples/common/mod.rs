@@ -4,6 +4,7 @@ use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::path::PathBuf;
 
+#[cfg(feature = "hf")]
 use vllm_cpp::HuggingFaceModel;
 
 #[derive(Debug)]
@@ -35,6 +36,9 @@ impl ModelSource {
     pub fn resolve(self) -> Result<PathBuf, Box<dyn Error>> {
         match self {
             Self::Local(path) => Ok(path),
+            #[cfg(not(feature = "hf"))]
+            _ => Err("Hub downloads require the hf feature".into()),
+            #[cfg(feature = "hf")]
             Self::Gguf {
                 repo,
                 filename,
@@ -48,6 +52,7 @@ impl ModelSource {
                 };
                 Ok(resolver.progress(true).resolve()?)
             }
+            #[cfg(feature = "hf")]
             Self::Safetensors { repo, revision } => {
                 let resolver = HuggingFaceModel::safetensors(repo);
                 let resolver = if let Some(revision) = revision {

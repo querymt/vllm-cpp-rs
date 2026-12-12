@@ -14,6 +14,7 @@ mod abi;
 mod callback;
 mod engine;
 mod error;
+#[cfg(feature = "hf")]
 mod hf;
 mod params;
 mod request;
@@ -23,7 +24,10 @@ pub use engine::{
     compose_video_mux_argv, Completion, EmbeddingEngine, EmbeddingResult, Engine, FinishReason,
     TokenCompletion, Transcription, TranscriptionEngine, VideoEngine, VideoResult,
 };
-pub use error::{Error, HuggingFaceError};
+pub use error::Error;
+#[cfg(feature = "hf")]
+pub use error::HuggingFaceError;
+#[cfg(feature = "hf")]
 pub use hf::HuggingFaceModel;
 pub use params::{
     Device, ModelParams, SamplingParams, SchedulerPolicy, StructuredOutput, Toggle,
