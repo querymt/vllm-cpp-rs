@@ -5,9 +5,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use vllm_cpp::{
-    compose_video_mux_argv, Device, EmbeddingEngine, Engine, Error, FinishReason, Request,
-    RequestOutcome, SamplingParams, StreamControl, StructuredOutput, TranscriptionEngine,
-    TranscriptionInput, VideoEngine, VideoMuxParams,
+    compose_video_mux_argv, Device, EmbeddingEngine, Engine, Error, FinishReason, ModelParams,
+    Request, RequestOutcome, SamplingParams, StreamControl, StructuredOutput, TranscriptionEngine,
+    TranscriptionInput, TranscriptionParams, VideoEngine, VideoModelParams, VideoMuxParams,
 };
 
 fn model_path() -> Option<PathBuf> {
@@ -37,13 +37,16 @@ fn with_engine(test: impl FnOnce(&Engine, &Path)) {
 }
 
 fn load_engine(path: &Path) -> Engine {
-    Engine::builder(path)
-        .num_blocks(64)
-        .max_model_len(256)
-        .max_num_seqs(2)
-        .max_num_batched_tokens(256)
-        .load()
-        .expect("load Qwen3-0.6B")
+    Engine::load_with_params(
+        &ModelParams::default()
+            .with_model_path(path)
+            .unwrap()
+            .with_num_blocks(64)
+            .with_max_model_len(256)
+            .with_max_num_seqs(2)
+            .with_max_num_batched_tokens(256),
+    )
+    .expect("load Qwen3-0.6B")
 }
 
 fn wait_until_done(request: &Request) {
@@ -145,7 +148,7 @@ fn fixture_wav_rejects_bad_header_and_lengths() {
 #[test]
 fn pretokenized_completion_matches_qwen_hello_and_reports_truncation() {
     with_engine(|engine, _| {
-        let params = SamplingParams::greedy().max_tokens(4);
+        let params = SamplingParams::greedy().with_max_tokens(4);
         let full = engine
             .complete_tokens(&[9707], &params, 8, true)
             .expect("full pre-tokenized completion");
@@ -181,8 +184,8 @@ fn pretokenized_completion_matches_qwen_hello_and_reports_truncation() {
 fn pretokenized_logits_processor_controls_tokens_and_panic_leaves_engine_reusable() {
     with_engine(|engine, _| {
         let params = SamplingParams::greedy()
-            .max_tokens(3)
-            .logits_processor(|_, logits| {
+            .with_max_tokens(3)
+            .with_logits_processor(|_, logits| {
                 logits.fill(f32::NEG_INFINITY);
                 logits[10] = f32::INFINITY;
             });
@@ -192,8 +195,8 @@ fn pretokenized_logits_processor_controls_tokens_and_panic_leaves_engine_reusabl
         assert_eq!(forced.token_ids, [10, 10, 10]);
 
         let panicking = SamplingParams::greedy()
-            .max_tokens(1)
-            .logits_processor(|_, _| panic!("intentional token processor panic"));
+            .with_max_tokens(1)
+            .with_logits_processor(|_, _| panic!("intentional token processor panic"));
         assert_eq!(
             engine
                 .complete_tokens(&[9707], &panicking, 1, true)
@@ -201,7 +204,12 @@ fn pretokenized_logits_processor_controls_tokens_and_panic_leaves_engine_reusabl
             Error::LogitsProcessorPanicked
         );
         engine
-            .complete_tokens(&[9707], &SamplingParams::greedy().max_tokens(1), 1, false)
+            .complete_tokens(
+                &[9707],
+                &SamplingParams::greedy().with_max_tokens(1),
+                1,
+                false,
+            )
             .expect("engine remains reusable");
     });
 }
@@ -213,37 +221,51 @@ fn committed_transcription_fixture_supports_path_pcm_and_wrong_task() {
     };
     let model = root.join("ctc");
     let wav = root.join("audio.wav");
-    let mut engine = TranscriptionEngine::builder(&model)
-        .device(Device::Cpu)
-        .load()
-        .expect("load CTC fixture on CPU");
-    let cuda_error = TranscriptionEngine::builder(&model)
-        .device(Device::Cuda)
-        .load()
-        .err()
-        .expect("transcription fixture must refuse explicit CUDA");
+    let mut engine = TranscriptionEngine::load_with_params(
+        &ModelParams::default()
+            .with_model_path(&model)
+            .unwrap()
+            .with_device(Device::Cpu),
+    )
+    .expect("load CTC fixture on CPU");
+    let cuda_error = TranscriptionEngine::load_with_params(
+        &ModelParams::default()
+            .with_model_path(&model)
+            .unwrap()
+            .with_device(Device::Cuda),
+    )
+    .err()
+    .expect("transcription fixture must refuse explicit CUDA");
     assert!(
         matches!(cuda_error, Error::InvalidArgument { .. }),
         "{cuda_error:?}"
     );
     let from_path = engine
-        .transcribe(TranscriptionInput::WavFile(&wav))
+        .transcribe(
+            &TranscriptionParams::default()
+                .with_input(TranscriptionInput::WavFile(&wav))
+                .unwrap(),
+        )
         .expect("transcribe fixture path");
     assert_eq!(from_path.token_ids, [3, 4, 3]);
     assert_eq!(from_path.text.as_deref(), Some("atheat"));
 
     let fixture = read_pcm16_mono_wav(&wav).expect("parse fixture WAV");
     let from_pcm = engine
-        .transcribe(TranscriptionInput::Pcm {
-            samples: &fixture.samples,
-            sample_rate: fixture.sample_rate,
-        })
+        .transcribe(
+            &TranscriptionParams::default()
+                .with_input(TranscriptionInput::Pcm {
+                    samples: &fixture.samples,
+                    sample_rate: fixture.sample_rate,
+                })
+                .unwrap(),
+        )
         .expect("transcribe fixture PCM");
     assert_eq!(from_pcm, from_path);
 
     let text = Engine::load(&model).expect("task-neutral load of CTC fixture");
     assert!(matches!(
-        text.complete_tokens(&[0], &SamplingParams::greedy().max_tokens(1), 1, false),
+        text.complete_tokens(&[0], &SamplingParams::greedy().with_max_tokens(1), 1, false),
         Err(Error::InvalidArgument { .. })
     ));
 
@@ -251,7 +273,11 @@ fn committed_transcription_fixture_supports_path_pcm_and_wrong_task() {
         let mut wrong =
             TranscriptionEngine::load(&embedding_model).expect("task-neutral embedding load");
         assert!(matches!(
-            wrong.transcribe(TranscriptionInput::WavFile(&wav)),
+            wrong.transcribe(
+                &TranscriptionParams::default()
+                    .with_input(TranscriptionInput::WavFile(&wav))
+                    .unwrap()
+            ),
             Err(Error::InvalidArgument { .. })
         ));
     }
@@ -262,18 +288,21 @@ fn committed_embedding_fixture_preserves_shape_order_ownership_and_wrong_task() 
     let Some(model) = native_fixture("llama_embed_e2e") else {
         return;
     };
-    let mut engine = EmbeddingEngine::builder(&model)
-        .block_size(16)
-        .num_blocks(32)
-        .max_model_len(128)
-        .max_num_seqs(2)
-        .max_num_batched_tokens(128)
-        .prefix_caching(vllm_cpp::Toggle::Off)
-        .device(Device::Cpu)
-        .gpu_memory_utilization(1.25)
-        .kv_cache_memory_bytes(4096)
-        .load()
-        .expect("load configured embedding fixture");
+    let mut engine = EmbeddingEngine::load_with_params(
+        &ModelParams::default()
+            .with_model_path(&model)
+            .unwrap()
+            .with_block_size(16)
+            .with_num_blocks(32)
+            .with_max_model_len(128)
+            .with_max_num_seqs(2)
+            .with_max_num_batched_tokens(128)
+            .with_prefix_caching(vllm_cpp::Toggle::Off)
+            .with_device(Device::Cpu)
+            .with_gpu_memory_utilization(1.25)
+            .with_kv_cache_memory_bytes(4096),
+    )
+    .expect("load configured embedding fixture");
     let result = engine
         .embed(["the quick brown fox", "the lazy dog"])
         .expect("embed fixture inputs");
@@ -294,7 +323,7 @@ fn committed_embedding_fixture_preserves_shape_order_ownership_and_wrong_task() 
 
     let text = Engine::load(&model).expect("task-neutral embedding load");
     assert!(matches!(
-        text.complete_tokens(&[0], &SamplingParams::greedy().max_tokens(1), 1, false),
+        text.complete_tokens(&[0], &SamplingParams::greedy().with_max_tokens(1), 1, false),
         Err(Error::InvalidArgument { .. })
     ));
 
@@ -320,8 +349,13 @@ fn committed_video_mux_goldens_preserve_exact_argument_boundaries() {
     };
 
     let audio = compose_video_mux_argv(
-        &VideoMuxParams::new(root.join("frame_%06d.ppm"), root.join("video.mp4"))
-            .audio_path(root.join("audio.wav")),
+        &VideoMuxParams::default()
+            .with_frame_pattern(root.join("frame_%06d.ppm"))
+            .unwrap()
+            .with_output_path(root.join("video.mp4"))
+            .unwrap()
+            .with_audio_path(root.join("audio.wav"))
+            .unwrap(),
     )
     .expect("compose committed audio mux golden");
     let golden =
@@ -335,17 +369,23 @@ fn committed_video_mux_goldens_preserve_exact_argument_boundaries() {
             )
         })
         .collect::<Vec<_>>();
-    assert_eq!(audio.args(), expected);
+    assert_eq!(audio, expected);
 
-    let silent = compose_video_mux_argv(&VideoMuxParams::new("frames_%06d.ppm", "silent.mp4"))
-        .expect("compose committed silent mux golden");
+    let silent = compose_video_mux_argv(
+        &VideoMuxParams::default()
+            .with_frame_pattern("frames_%06d.ppm")
+            .unwrap()
+            .with_output_path("silent.mp4")
+            .unwrap(),
+    )
+    .expect("compose committed silent mux golden");
     let golden = std::fs::read_to_string(root.join("golden_mux_argv_silent.txt"))
         .expect("read silent mux golden");
     let expected = golden
         .split_ascii_whitespace()
         .map(OsString::from)
         .collect::<Vec<_>>();
-    assert_eq!(silent.args(), expected);
+    assert_eq!(silent, expected);
 }
 
 #[test]
@@ -354,12 +394,17 @@ fn committed_parakeet_directory_is_rejected_as_video_dit() {
         return;
     };
     let model = root.join("ctc");
-    let error = VideoEngine::builder(&model)
-        .video_vae_path(&model)
-        .audio_vae_path(&model)
-        .load()
-        .err()
-        .expect("Parakeet must not load as a video DiT");
+    let error = VideoEngine::load(
+        &VideoModelParams::default()
+            .with_dit_path(&model)
+            .unwrap()
+            .with_video_vae_path(&model)
+            .unwrap()
+            .with_audio_vae_path(&model)
+            .unwrap(),
+    )
+    .err()
+    .expect("Parakeet must not load as a video DiT");
     match error {
         Error::ModelLoad { message } => {
             assert!(message.contains("vllm_engine_load"), "{message}");
@@ -371,7 +416,7 @@ fn committed_parakeet_directory_is_rejected_as_video_dit() {
 #[test]
 fn greedy_completion_and_streaming_match() {
     with_engine(|engine, _| {
-        let params = SamplingParams::greedy().max_tokens(8);
+        let params = SamplingParams::greedy().with_max_tokens(8);
         let completion = engine
             .complete("The capital of France is", &params)
             .expect("blocking completion");
@@ -395,9 +440,9 @@ fn greedy_completion_and_streaming_match() {
 fn seeded_sampling_is_repeatable() {
     with_engine(|engine, _| {
         let params = SamplingParams::default()
-            .temperature(0.8)
-            .seed(42)
-            .max_tokens(8);
+            .with_temperature(0.8)
+            .with_seed(Some(42))
+            .with_max_tokens(8);
         let first = engine
             .complete("A surprising fact about rust is", &params)
             .expect("first seeded completion");
@@ -411,7 +456,7 @@ fn seeded_sampling_is_repeatable() {
 #[test]
 fn early_stop_and_callback_panic_leave_engine_reusable() {
     with_engine(|engine, _| {
-        let params = SamplingParams::greedy().max_tokens(8);
+        let params = SamplingParams::greedy().with_max_tokens(8);
         let outcome = engine
             .complete_stream("Count from one to ten:", &params, |_| StreamControl::Stop)
             .expect("early stop");
@@ -425,7 +470,7 @@ fn early_stop_and_callback_panic_leave_engine_reusable() {
         assert!(panic.is_err());
 
         let completion = engine
-            .complete("Say hello", &SamplingParams::greedy().max_tokens(2))
+            .complete("Say hello", &SamplingParams::greedy().with_max_tokens(2))
             .expect("engine remains reusable");
         assert!(!completion.text.is_empty());
     });
@@ -434,7 +479,7 @@ fn early_stop_and_callback_panic_leave_engine_reusable() {
 #[test]
 fn concurrent_requests_batch_with_correct_output() {
     with_engine(|engine, _| {
-        let params = SamplingParams::greedy().max_tokens(12);
+        let params = SamplingParams::greedy().with_max_tokens(12);
         let expected_first = engine
             .complete("The capital of France is", &params)
             .expect("first reference completion")
@@ -494,7 +539,7 @@ fn engine_clones_submit_and_wait_from_multiple_rust_threads() {
                     let output = Arc::new(Mutex::new(String::new()));
                     start.wait();
                     let mut request = engine
-                        .submit(prompt, &SamplingParams::greedy().max_tokens(8), {
+                        .submit(prompt, &SamplingParams::greedy().with_max_tokens(8), {
                             let output = Arc::clone(&output);
                             move |event| {
                                 output
@@ -542,7 +587,7 @@ fn live_request_moves_to_rust_thread_for_cancel_wait_and_drop() {
         let request = engine
             .submit(
                 "Write a long numbered list:",
-                &SamplingParams::greedy().max_tokens(64),
+                &SamplingParams::greedy().with_max_tokens(64),
                 {
                     let callback_release = Arc::clone(&callback_release);
                     let drop_probe = CallbackDropProbe(callback_drop_sender);
@@ -591,7 +636,7 @@ fn live_request_moves_to_rust_thread_for_cancel_wait_and_drop() {
 #[test]
 fn request_outcomes_and_probes_are_precise() {
     with_engine(|engine, _| {
-        let params = SamplingParams::greedy().max_tokens(64);
+        let params = SamplingParams::greedy().with_max_tokens(64);
         let mut stopped = engine
             .submit("Count upward forever:", &params, |_| StreamControl::Stop)
             .expect("submit callback-stop request");
@@ -609,7 +654,7 @@ fn request_outcomes_and_probes_are_precise() {
         let mut terminal_stopped = engine
             .submit(
                 "Say hello",
-                &SamplingParams::greedy().max_tokens(1),
+                &SamplingParams::greedy().with_max_tokens(1),
                 |event| {
                     if event.finished {
                         StreamControl::Stop
@@ -657,7 +702,7 @@ fn request_outcomes_and_probes_are_precise() {
 #[test]
 fn callback_panic_is_reported_and_engine_is_reusable() {
     with_engine(|engine, _| {
-        let params = SamplingParams::greedy().max_tokens(16);
+        let params = SamplingParams::greedy().with_max_tokens(16);
         let mut request = engine
             .submit("Say hello", &params, |_| {
                 panic!("intentional async callback panic")
@@ -667,7 +712,7 @@ fn callback_panic_is_reported_and_engine_is_reusable() {
         assert_eq!(request.wait().unwrap_err(), Error::CallbackPanicked);
 
         let completion = engine
-            .complete("Say hello", &SamplingParams::greedy().max_tokens(2))
+            .complete("Say hello", &SamplingParams::greedy().with_max_tokens(2))
             .expect("engine remains reusable after async panic");
         assert!(!completion.text.is_empty());
     });
@@ -679,14 +724,17 @@ fn request_retains_engine_and_live_drop_is_safe() {
         eprintln!("skipping model test; set VLLM_CPP_TEST_MODEL using `just setup-test-model`");
         return;
     };
-    let engine = Engine::builder(path)
-        .num_blocks(64)
-        .max_model_len(256)
-        .max_num_seqs(2)
-        .max_num_batched_tokens(256)
-        .load()
-        .expect("load drop-order engine");
-    let params = SamplingParams::greedy().max_tokens(64);
+    let engine = Engine::load_with_params(
+        &ModelParams::default()
+            .with_model_path(path)
+            .unwrap()
+            .with_num_blocks(64)
+            .with_max_model_len(256)
+            .with_max_num_seqs(2)
+            .with_max_num_batched_tokens(256),
+    )
+    .expect("load drop-order engine");
+    let params = SamplingParams::greedy().with_max_tokens(64);
     let final_clone = engine.clone();
     let live = engine
         .submit("Write a long numbered list:", &params, |_| {
@@ -697,14 +745,14 @@ fn request_retains_engine_and_live_drop_is_safe() {
     drop(engine);
     drop(live);
     let completion = final_clone
-        .complete("Say hello", &SamplingParams::greedy().max_tokens(2))
+        .complete("Say hello", &SamplingParams::greedy().with_max_tokens(2))
         .expect("final public engine clone remains usable");
     assert!(!completion.text.is_empty());
 
     let retained = final_clone
         .submit(
             "Count from one:",
-            &SamplingParams::greedy().max_tokens(4),
+            &SamplingParams::greedy().with_max_tokens(4),
             |_| StreamControl::Continue,
         )
         .expect("submit engine-retaining request");
@@ -719,7 +767,7 @@ fn request_retains_engine_and_live_drop_is_safe() {
 #[test]
 fn callback_thread_self_wait_is_rejected_and_self_drop_is_deferred() {
     with_engine(|engine, _| {
-        let params = SamplingParams::greedy().max_tokens(16);
+        let params = SamplingParams::greedy().with_max_tokens(16);
         let slot = Arc::new(Mutex::new(None::<Request>));
         let wait_error = Arc::new(Mutex::new(None));
         let callback_finished = Arc::new(Barrier::new(2));
@@ -776,7 +824,7 @@ fn callback_thread_self_wait_is_rejected_and_self_drop_is_deferred() {
 #[test]
 fn concurrent_request_lifecycle_stress() {
     with_engine(|engine, _| {
-        let params = SamplingParams::greedy().max_tokens(16);
+        let params = SamplingParams::greedy().with_max_tokens(16);
         for round in 0..16 {
             let mut requests = Vec::new();
             for index in 0..4 {
@@ -823,7 +871,7 @@ fn concurrent_request_lifecycle_stress() {
         }
 
         let completion = engine
-            .complete("Say hello", &SamplingParams::greedy().max_tokens(2))
+            .complete("Say hello", &SamplingParams::greedy().with_max_tokens(2))
             .expect("engine remains reusable after lifecycle stress");
         assert!(!completion.text.is_empty());
     });
@@ -833,18 +881,20 @@ fn concurrent_request_lifecycle_stress() {
 fn custom_logits_processor_controls_tokens_and_receives_history() {
     with_engine(|engine, _| {
         let histories = Arc::new(Mutex::new(Vec::<Vec<i32>>::new()));
-        let params = SamplingParams::greedy().max_tokens(3).logits_processor({
-            let histories = Arc::clone(&histories);
-            move |tokens, logits| {
-                histories
-                    .lock()
-                    .expect("processor histories")
-                    .push(tokens.to_vec());
-                let forced = if tokens.is_empty() { 10 } else { 11 };
-                logits.fill(f32::NEG_INFINITY);
-                logits[forced] = f32::INFINITY;
-            }
-        });
+        let params = SamplingParams::greedy()
+            .with_max_tokens(3)
+            .with_logits_processor({
+                let histories = Arc::clone(&histories);
+                move |tokens, logits| {
+                    histories
+                        .lock()
+                        .expect("processor histories")
+                        .push(tokens.to_vec());
+                    let forced = if tokens.is_empty() { 10 } else { 11 };
+                    logits.fill(f32::NEG_INFINITY);
+                    logits[forced] = f32::INFINITY;
+                }
+            });
         let completion = engine
             .complete("Say anything", &params)
             .expect("custom processor completion");
@@ -860,8 +910,8 @@ fn custom_logits_processor_controls_tokens_and_receives_history() {
 fn logits_processor_panic_is_contained_for_blocking_and_async_requests() {
     with_engine(|engine, _| {
         let params = SamplingParams::greedy()
-            .max_tokens(2)
-            .logits_processor(|_, _| panic!("intentional logits processor panic"));
+            .with_max_tokens(2)
+            .with_logits_processor(|_, _| panic!("intentional logits processor panic"));
         let error = engine
             .complete("Say hello", &params)
             .expect_err("blocking processor panic");
@@ -876,7 +926,7 @@ fn logits_processor_panic_is_contained_for_blocking_and_async_requests() {
         );
 
         let completion = engine
-            .complete("Say hello", &SamplingParams::greedy().max_tokens(1))
+            .complete("Say hello", &SamplingParams::greedy().with_max_tokens(1))
             .expect("engine remains reusable");
         assert!(!completion.text.is_empty());
     });
@@ -897,24 +947,26 @@ fn logits_processor_self_wait_is_rejected_and_state_is_released_after_cleanup() 
             }
         }
 
-        let params = SamplingParams::greedy().max_tokens(8).logits_processor({
-            let slot = Arc::clone(&slot);
-            let processor_ready = Arc::clone(&processor_ready);
-            let result_sender = result_sender.clone();
-            let drop_probe = ProcessorDropProbe(drop_sender);
-            move |_, _| {
-                let _ = &drop_probe;
-                processor_ready.wait();
-                if let Some(mut request) = slot.lock().expect("request slot").take() {
-                    let thread_id = thread::current().id();
-                    let error = request.wait().expect_err("self wait rejection");
-                    result_sender
-                        .send((thread_id, error))
-                        .expect("processor result");
-                    drop(request);
+        let params = SamplingParams::greedy()
+            .with_max_tokens(8)
+            .with_logits_processor({
+                let slot = Arc::clone(&slot);
+                let processor_ready = Arc::clone(&processor_ready);
+                let result_sender = result_sender.clone();
+                let drop_probe = ProcessorDropProbe(drop_sender);
+                move |_, _| {
+                    let _ = &drop_probe;
+                    processor_ready.wait();
+                    if let Some(mut request) = slot.lock().expect("request slot").take() {
+                        let thread_id = thread::current().id();
+                        let error = request.wait().expect_err("self wait rejection");
+                        result_sender
+                            .send((thread_id, error))
+                            .expect("processor result");
+                        drop(request);
+                    }
                 }
-            }
-        });
+            });
         let request = engine
             .submit("Count from one:", &params, |_| StreamControl::Continue)
             .expect("submit processor self-lifecycle request");
@@ -940,13 +992,13 @@ fn logits_processor_self_wait_is_rejected_and_state_is_released_after_cleanup() 
 #[test]
 fn structured_choice_is_enforced() {
     with_engine(|engine, _| {
-        let params =
-            SamplingParams::greedy()
-                .max_tokens(8)
-                .structured_output(StructuredOutput::Choice(vec![
-                    "red".to_owned(),
-                    "blue".to_owned(),
-                ]));
+        let params = SamplingParams::greedy()
+            .with_max_tokens(8)
+            .with_structured_output(StructuredOutput::Choice(vec![
+                "red".to_owned(),
+                "blue".to_owned(),
+            ]))
+            .unwrap();
         let completion = engine
             .complete("Choose exactly one color: red or blue. Answer:", &params)
             .expect("structured completion");
@@ -972,8 +1024,9 @@ fn structured_json_schema_is_enforced() {
             "additionalProperties": false
         }"#;
         let params = SamplingParams::greedy()
-            .max_tokens(64)
-            .structured_output(StructuredOutput::JsonSchema(schema.to_owned()));
+            .with_max_tokens(64)
+            .with_structured_output(StructuredOutput::JsonSchema(schema.to_owned()))
+            .unwrap();
         let completion = engine
             .complete(
                 "Extract the weather report as JSON: Paris is sunny and 22 degrees Celsius.",
@@ -1003,7 +1056,7 @@ fn terminal_stop_is_natural_finish_for_completion_and_chat() {
         let completion_outcome = engine
             .complete_stream(
                 "Reply with hello.",
-                &SamplingParams::greedy().max_tokens(4),
+                &SamplingParams::greedy().with_max_tokens(4),
                 |event| {
                     completion_finished |= event.finished;
                     if event.finished {

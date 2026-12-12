@@ -18,8 +18,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let completion = engine.complete(
         "Extract the weather report as JSON: Paris is sunny and 22 degrees Celsius.",
         &SamplingParams::greedy()
-            .max_tokens(64)
-            .structured_output(StructuredOutput::JsonSchema(schema.to_owned())),
+            .with_max_tokens(64)
+            .with_structured_output(StructuredOutput::JsonSchema(schema.to_owned()))?,
     )?;
     println!("{}", completion.text);
     Ok(())
