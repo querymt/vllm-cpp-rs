@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use clap::{ArgGroup, Args, Parser};
 use serde_json::{json, Value};
-use vllm_cpp::{Engine, SamplingParams, StreamControl, StructuredOutput};
+use vllm_cpp::{Engine, FinishReason, SamplingParams, StreamControl, StructuredOutput};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -157,7 +157,14 @@ fn write_delta(out: &mut impl Write, delta: &str) -> io::Result<()> {
 
 fn complete(engine: &Engine, params: &SamplingParams, prompt: &str, stream: bool) -> Result<()> {
     if !stream {
-        println!("{}", engine.complete(prompt, params)?.text);
+        let output = engine.complete(prompt, params)?;
+        if matches!(
+            output.finish_reason,
+            Some(FinishReason::Error | FinishReason::Abort)
+        ) {
+            return Err(format!("generation ended with {:?}", output.finish_reason).into());
+        }
+        println!("{}", output.text);
         return Ok(());
     }
     let mut out = io::stdout().lock();
