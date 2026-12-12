@@ -106,7 +106,9 @@ jobs:
           cmake -S vllm-cpp-sys/vllm.cpp -B target/native-system \
             -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$prefix" -DCMAKE_INSTALL_LIBDIR=lib \
             -DVLLM_CPP_BUILD_TESTS=OFF -DVLLM_CPP_BUILD_EXAMPLES=OFF \
-            -DVLLM_CPP_SERVER=OFF -DVLLM_CPP_CUDA=OFF -DVLLM_CPP_LITERAL_STATIC=OFF
+            -DVLLM_CPP_SERVER=OFF -DVLLM_CPP_LITERAL_STATIC=OFF \
+            -DVLLM_CPP_CUDA=OFF -DVLLM_CPP_METAL=OFF -DVLLM_CPP_VULKAN=OFF \
+            -DVLLM_CPP_HIP=OFF -DVLLM_CPP_TENSTORRENT=OFF
           cmake --build target/native-system --target install
           export VLLM_CPP_ROOT="$prefix"
           # Upstream installs both forms of vllm, but not its private static BLAKE3 archive.
@@ -180,9 +182,16 @@ jobs:
     steps:
       - *checkout
       - *rust
-      - run: brew install ccache mlx
+      - run: brew install ccache
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Install the MLX SDK
+        # Homebrew's MLX 0.32 changed the buffer API used by vllm.cpp v0.0.2.
+        run: |
+          python -m pip install --only-binary=:all: --target "$RUNNER_TEMP/mlx-sdk" mlx-metal==0.31.2
       - *native-cache
-      - run: MLX_ROOT="$(brew --prefix mlx)" cargo test --locked -p vllm-cpp-sys --tests --features mlx --no-run
+      - run: MLX_ROOT="$RUNNER_TEMP/mlx-sdk/mlx" cargo test --locked -p vllm-cpp-sys --tests --features mlx --no-run
 
   sanitizers:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
@@ -199,8 +208,9 @@ jobs:
       - *native-cache
       - name: Run model-free tests with native ASan and UBSan
         run: |
-          # Preload the runtimes for test executables only, not for Cargo or CMake.
+          # Test native ownership via the safe crate. The sys layout probe spawns
+          # a C compiler, which would inherit LD_PRELOAD and report its own leaks.
           preload="$(gcc -print-file-name=libasan.so):$(gcc -print-file-name=libubsan.so)"
-          cargo test --locked --workspace --all-targets --target x86_64-unknown-linux-gnu \
+          cargo test --locked -p vllm-cpp --lib --tests --target x86_64-unknown-linux-gnu \
             --config "target.x86_64-unknown-linux-gnu.runner = ['env', 'LD_PRELOAD=$preload']" \
             -- --test-threads=1
