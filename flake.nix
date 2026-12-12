@@ -25,7 +25,7 @@
       in {
         devShells =
           {
-            default = pkgs.mkShell {
+            default = pkgs.mkShell ({
               packages = [
                 rustToolchain
                 pkgs.cmake
@@ -44,7 +44,10 @@
               shellHook = ''
                 export PS1="(dev:vllm-cpp-rs) $PS1"
               '';
-            };
+            } // pkgs.lib.optionalAttrs (system == "x86_64-linux") {
+              # Use Nix's wrapped LLD instead of rust-overlay's empty gcc-ld shim.
+              CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER = "${pkgs.llvmPackages.clangUseLLVM}/bin/clang";
+            });
           }
           // pkgs.lib.optionalAttrs
           (builtins.elem system [
