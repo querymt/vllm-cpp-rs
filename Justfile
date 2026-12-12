@@ -1,7 +1,7 @@
 export CMAKE_GENERATOR := env_var_or_default("CMAKE_GENERATOR", "Ninja")
 
-[default]
-_list:
+[private]
+default:
     @just --list
 
 # Regenerate the checked-in bindings with bindgen-cli 0.72.1.
@@ -33,7 +33,7 @@ test:
 # Run the Qwen3 tests with a prepared local model directory.
 test-models model:
     test -d {{ quote(model) }}
-    VLLM_CPP_TEST_MODEL={{ quote(model) }} cargo test --locked -p vllm-cpp --release --test qwen3 -- --test-threads=1
+    VLLM_CPP_TEST_MODEL="$(cd {{ quote(model) }} && pwd)" cargo test --locked -p vllm-cpp --release --test qwen3 -- --test-threads=1
 
 # Verify both crates as packaged without uploading them.
 package:
