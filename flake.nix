@@ -45,8 +45,8 @@
                 export PS1="(dev:vllm-cpp-rs) $PS1"
               '';
             } // pkgs.lib.optionalAttrs (system == "x86_64-linux") {
-              # Use Nix's wrapped LLD instead of rust-overlay's empty gcc-ld shim.
-              CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER = "${pkgs.llvmPackages.clangUseLLVM}/bin/clang";
+              # Select Nix's LLD without putting rust-overlay's empty gcc-ld shim first.
+              CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS = "-C linker-features=-lld -C link-arg=-fuse-ld=lld";
             });
           }
           // pkgs.lib.optionalAttrs
