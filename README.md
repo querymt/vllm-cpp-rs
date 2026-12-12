@@ -11,13 +11,13 @@ Install Rust, CMake 3.24+, a C/C++20 toolchain and a build tool such as Ninja, o
 ```sh
 git clone --recursive https://github.com/querymt/vllm-cpp-rs.git
 cd vllm-cpp-rs
-cargo run --release -p vllm-cpp --example complete -- hf-safetensors Qwen/Qwen3-0.6B
-cargo run --release -p vllm-cpp --example chat -- --prompt 'Hello!' hf-safetensors Qwen/Qwen3-0.6B
+cargo run --release -p vllm-cpp --example usage -- --hf-repo unsloth/gemma-3-270m-it
+cargo run --release -p vllm-cpp --example cli -- --hf-repo unsloth/gemma-3-270m-it --chat --interactive --stream
 ```
 
-The first run downloads the model. Use `local /path/to/model` for an existing model directory
-or GGUF file. See [the examples](vllm-cpp/examples/README.md) for streaming, concurrent requests,
-structured output and other model-source options.
+The first run downloads the model. Use `--model PATH` for an existing model directory
+or standalone GGUF. The [crate's examples](vllm-cpp/README.md#examples) give commands for
+`usage`, `cli`, `concurrent`, `embeddings`, `transcribe`, `video_generate` and `video_mux`.
 
 ## Backends
 
@@ -31,7 +31,21 @@ structured output and other model-source options.
 CUDA needs a toolkit and `VLLM_CPP_CUDA_ARCHITECTURES` (for example `86` for an RTX 3090).
 `cuda-cutlass` needs a CUTLASS checkout (`VLLM_CPP_CUTLASS_DIR`); `triton-aot` uses vendored kernels.
 Vulkan needs a Vulkan driver at runtime. `mlx` needs an external MLX install (`MLX_ROOT`).
-See the [sys crate guide](vllm-cpp-sys/README.md) for prerequisites. Build checks do not test accelerator inference.
+See the [sys crate guide](vllm-cpp-sys/README.md) for prerequisites. The C API exposes
+`Device::Auto`, `Device::Cpu` and `Device::Cuda`; use `Auto` in a Vulkan build.
+
+On an RTX 3090 (sm_86) with native v0.0.2 and bindings at `1179fb3`, `cuda`, `triton-aot`
+and `vulkan` ran Qwen3-0.6B: load, greedy generation, streaming, four concurrent requests,
+cancel and clean exit. `cuda` also ran Gemma 3 270M. Warm decode was about 300 tok/s on
+CUDA versus 23 tok/s on CPU. The previously reported CUDA teardown crash did not reproduce.
+
+### Known limitations (0.0.2)
+
+- Vulkan embeddings fail with `ids points outside every Vulkan allocation`.
+- `cuda-cutlass` can produce a different output for one request when batched versus serial.
+- Native CUDA BF16 cuBLASLt matmul tests miss their tolerance; greedy text can differ across
+  backends (CPU: `... capital of France`, CUDA: `... capital of Italy`).
+- Metal and MLX are compiled in macOS CI but untested at runtime.
 
 ## Linking
 
@@ -48,20 +62,18 @@ not beside `libvllm.a`. Shared builds need `libvllm` and its dependencies on the
 
 ## Hugging Face
 
-The safe crate uses `hf-hub` to resolve GGUF files and Safetensors snapshots through the
-Hugging Face cache. Use `hf-gguf <repo> <filename>` or `hf-safetensors <repo>` in the text
-examples; add `--revision` to select a branch, tag or commit instead of `main`.
+The safe crate enables `hf` by default. It uses `hf-hub` to resolve GGUF files and
+Safetensors snapshots through the Hugging Face cache. Use `--hf-repo OWNER/REPO`, add
+`--hf-revision REV` to select a branch, tag or commit instead of `main`, and specify
+`--hf-file MODEL.gguf` for a standalone GGUF. To retain Hub support when linking a system
+library, use `--no-default-features --features system,hf` (add `dynamic-link` for shared).
 
 ## Hacking
 
 Initialize missing submodules with `git submodule update --init --recursive`.
 Run `just fmt`, `just lint` and `just test` for local checks. The ordinary tests do not
-need a downloaded model. To run the Qwen3 inference tests manually:
-
-```sh
-model=$(cargo run --quiet --release -p vllm-cpp --example setup_test_model)
-just test-models "$model"
-```
+need a downloaded model. Run `just test-models` for the manual CPU tier (pinned Gemma 3
+270M by default, pinned Qwen3-0.6B for the tokenizer-specific check).
 
 `just bindings` regenerates the checked-in FFI with bindgen 0.72.1 and libclang;
 see [CONTRIBUTING.md](CONTRIBUTING.md) to update the native pin.

@@ -14,7 +14,7 @@
 //! - Native parameter defaults panic on an ABI mismatch. Path-based loaders
 //!   return an error before constructing defaults. Compare [`abi_version`] and
 //!   [`expected_abi_version`] before creating parameters for a system library.
-//! - Metal and MLX are not tested on Linux.
+//! - Metal and MLX are compiled in macOS CI but untested at runtime.
 
 mod abi;
 mod callback;

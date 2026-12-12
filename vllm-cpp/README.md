@@ -74,4 +74,5 @@ checkpoint instead, filter the test names to match the checkpoint's family.
   Path-based loaders check and return an error before constructing defaults.
   If constructing parameters yourself for a system library, compare
   `abi_version()` and `expected_abi_version()` first.
-- Metal and MLX are not tested on Linux.
+- Metal and MLX are compiled in macOS CI but untested at runtime. See the
+  [workspace changelog](../CHANGELOG.md) for native GPU limitations.

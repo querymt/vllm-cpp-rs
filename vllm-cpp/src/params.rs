@@ -23,7 +23,8 @@ use std::path::Path;
 /// another device when CUDA is unavailable.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum Device {
-    /// Let vllm.cpp select the available platform.
+    /// Let vllm.cpp select the available platform. Use this for Vulkan in a
+    /// Vulkan-enabled build; the C API has no explicit Vulkan device selector.
     #[default]
     Auto,
     /// Require the CPU platform.
