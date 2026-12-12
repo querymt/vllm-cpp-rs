@@ -22,10 +22,14 @@
         };
 
         rustToolchain = pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml;
+        mkShell = args: pkgs.mkShell (args // pkgs.lib.optionalAttrs (system == "x86_64-linux") {
+          # Select Nix's LLD without putting rust-overlay's empty gcc-ld shim first.
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS = "-C linker-features=-lld -C link-arg=-fuse-ld=lld";
+        });
       in {
         devShells =
           {
-            default = pkgs.mkShell ({
+            default = mkShell {
               packages = [
                 rustToolchain
                 pkgs.cmake
@@ -44,10 +48,7 @@
               shellHook = ''
                 export PS1="(dev:vllm-cpp-rs) $PS1"
               '';
-            } // pkgs.lib.optionalAttrs (system == "x86_64-linux") {
-              # Select Nix's LLD without putting rust-overlay's empty gcc-ld shim first.
-              CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS = "-C linker-features=-lld -C link-arg=-fuse-ld=lld";
-            });
+            };
           }
           // pkgs.lib.optionalAttrs
           (builtins.elem system [
@@ -58,7 +59,7 @@
               toolkit = cudaPkgs.cudaPackages.cudatoolkit;
               cutlass = cudaPkgs.cudaPackages.cutlass;
             in
-              pkgs.mkShell {
+              mkShell {
                 packages = [
                   rustToolchain
                   pkgs.cmake
@@ -95,7 +96,7 @@
                 pkgs.vulkan-validation-layers
               ];
             in
-              pkgs.mkShell {
+              mkShell {
                 packages = [
                   rustToolchain
                   pkgs.cmake
