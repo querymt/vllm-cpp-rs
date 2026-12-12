@@ -7,8 +7,14 @@
 //! Video generation can create directories and overwrite PPM frames and WAV audio,
 //! leaving partial or stale files. It returns ffmpeg arguments, not an MP4.
 //!
-//! Parameter defaults call native code and panic on an ABI mismatch. Compare
-//! [`abi_version`] and [`expected_abi_version`] first when using a system library.
+//! # Known limitations (0.0.2)
+//!
+//! - Native async scheduling supplies empty token history to
+//!   [`SamplingParams::with_logits_processor`].
+//! - Native parameter defaults panic on an ABI mismatch. Path-based loaders
+//!   return an error before constructing defaults. Compare [`abi_version`] and
+//!   [`expected_abi_version`] before creating parameters for a system library.
+//! - Metal and MLX are not tested on Linux.
 
 mod abi;
 mod callback;

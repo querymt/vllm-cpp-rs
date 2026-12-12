@@ -884,6 +884,10 @@ impl SamplingParams {
     /// Runs on the sampling worker. Do not block on this engine. NaNs are
     /// masked with negative infinity, including on panic. A panic disables
     /// the processor for this request but does not stop native generation.
+    ///
+    /// Native v0.0.2 supplies empty token history under async scheduling.
+    /// The C model parameters do not expose an async-scheduling switch;
+    /// processors should not depend on history being available.
     pub fn with_logits_processor<F>(mut self, processor: F) -> Self
     where
         F: Fn(&[i32], &mut [f32]) + Send + Sync + 'static,

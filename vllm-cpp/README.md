@@ -33,5 +33,45 @@ audio, can overwrite files and may leave partial output. It does not run ffmpeg.
 The default build links bundled code statically. Use `dynamic-link` for shared
 linking, or disable defaults and select `system` for an installed library.
 For local-only bundled inference use `--no-default-features --features bundled`.
-Parameter defaults require a matching native ABI; check `abi_version()` against
-`expected_abi_version()` before constructing them with a system library.
+
+## Examples
+
+Run from the workspace root. The text and embedding examples accept `--model PATH`
+or `--hf-repo OWNER/REPO` with optional `--hf-revision REV` and `--hf-file MODEL.gguf`.
+Without `--hf-file`, the resolver selects a safetensors snapshot. Transcription
+accepts a local or Hub Parakeet snapshot; video generation uses local checkpoints.
+
+| Example | Command |
+| --- | --- |
+| Load once, complete, then stream | `cargo run -p vllm-cpp --example usage -- --model ./gemma` |
+| One-shot or interactive completion/chat | `cargo run -p vllm-cpp --example cli -- --model ./gemma --chat --interactive --stream` |
+| Share one engine across threads | `cargo run -p vllm-cpp --example concurrent -- --model ./gemma` |
+| Batch embeddings and compare rows | `cargo run -p vllm-cpp --example embeddings -- --model ./embed "a cat" "a dog"` |
+| Transcribe a WAV with Parakeet | `cargo run -p vllm-cpp --example transcribe -- --model ./parakeet audio.wav` |
+| Render MiniMax-H3 frames and audio | `cargo run -p vllm-cpp --example video_generate -- --dit dit.gguf --video-vae video.safetensors --audio-vae audio.safetensors --partition fl2va --encoder ./encoder --prompt "Waves on a shore" --output-dir ./render` |
+| Print ffmpeg argv; add `--run` to mux | `cargo run -p vllm-cpp --example video_mux -- --frames './render/frame_%06d.ppm' --audio ./render/audio.wav --out clip.mp4` |
+
+## Tests
+
+`cargo test --workspace` runs three offline tiers:
+
+- **A:** Unit tests and model-free API checks (`safe_api`).
+- **B:** Safe request lifecycle and a raw C ABI smoke test (`lifecycle`,
+  `tiny_model_smoke`), using a generated tiny model.
+- **C:** Embedding, transcription and mux checks against the pinned native
+  submodule's fixtures (`fixtures`). Initialize the submodule before testing.
+
+Run the ignored CPU tests with `cargo test -p vllm-cpp --test models -- --ignored`.
+They resolve and cache pinned Gemma 3 270M weights through `hf`; the Qwen-specific
+pretokenized check uses pinned Qwen3-0.6B. To use `VLLM_CPP_TEST_MODEL` for a local
+checkpoint instead, filter the test names to match the checkpoint's family.
+
+## Known limitations (0.0.2)
+
+- Native async scheduling supplies empty token history to logits processors.
+  The C model parameters do not expose an async-scheduling switch.
+- Native parameter `Default` implementations panic on an ABI mismatch.
+  Path-based loaders check and return an error before constructing defaults.
+  If constructing parameters yourself for a system library, compare
+  `abi_version()` and `expected_abi_version()` first.
+- Metal and MLX are not tested on Linux.
