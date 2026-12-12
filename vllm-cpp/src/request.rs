@@ -81,8 +81,7 @@ impl Engine {
     {
         start_reaper()?;
         let prompt = to_cstring(prompt, "prompt")?;
-        let mut params =
-            params.marshal(&self.inner.compatibility, self.inner.raw.as_ptr().addr())?;
+        let (raw_params, logits_processor) = params.for_request(self.inner.raw.as_ptr().addr())?;
         let callback = Arc::new(AsyncCallbackState::new(callback));
         let mut output = ptr::null_mut();
         // SAFETY: the engine is retained by the returned Request, native code
@@ -93,7 +92,7 @@ impl Engine {
             ffi::vllm_request_submit(
                 self.inner.raw.as_ptr(),
                 prompt.as_ptr(),
-                params.raw(),
+                &raw_params,
                 Some(async_callback_trampoline),
                 Arc::as_ptr(&callback).cast_mut().cast(),
                 &mut output,
@@ -107,7 +106,7 @@ impl Engine {
             owners: Some(RequestOwners {
                 raw,
                 callback,
-                logits_processor: params.take_logits_processor(),
+                logits_processor,
                 engine: Arc::clone(&self.inner),
             }),
             cancellation_requested: false,

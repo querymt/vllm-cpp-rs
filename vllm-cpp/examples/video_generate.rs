@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Parser, ValueEnum};
-use vllm_cpp::{VideoDevice, VideoEngine, VideoGenerationParams, VideoPartition};
+use vllm_cpp::{VideoDevice, VideoEngine, VideoModelParams, VideoParams, VideoPartition};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -96,46 +96,50 @@ fn main() -> ExitCode {
 
 fn run(args: Args) -> Result<(), Box<dyn Error>> {
     let generation = prepare(&args)?;
-    let mut engine = VideoEngine::builder(&args.dit)
-        .encoder_path(&args.encoder)
-        .tokenizer_path(&args.tokenizer)
-        .video_vae_path(&args.video_vae)
-        .video_vae_config_path(&args.video_vae_config)
-        .audio_vae_path(&args.audio_vae)
-        .audio_vae_config_path(&args.audio_vae_config)
-        .partition(args.partition.into())
-        .device(args.device.into())
-        .load()?;
+    let mut engine = VideoEngine::load(
+        &VideoModelParams::default()
+            .with_dit_path(&args.dit)?
+            .with_encoder_path(&args.encoder)?
+            .with_tokenizer_path(&args.tokenizer)?
+            .with_video_vae_path(&args.video_vae)?
+            .with_video_vae_config_path(&args.video_vae_config)?
+            .with_audio_vae_path(&args.audio_vae)?
+            .with_audio_vae_config_path(&args.audio_vae_config)?
+            .with_partition(args.partition.into())
+            .with_device(args.device.into()),
+    )?;
     let result = engine.generate(&generation)?;
     println!(
         "wrote {} PPM frames to {} ({}x{} at {} fps)",
-        result.frame_count(),
-        result.frame_dir().display(),
-        result.width(),
-        result.height(),
-        result.fps()
+        result.frame_count,
+        result.frame_dir.display(),
+        result.width,
+        result.height,
+        result.fps
     );
-    println!("wrote WAV audio to {}", result.audio_path().display());
+    println!("wrote WAV audio to {}", result.audio_path.display());
     Ok(())
 }
 
-fn generation_params(args: &Args) -> VideoGenerationParams {
-    let mut params = VideoGenerationParams::new(&args.prompt, &args.output_dir)
-        .dimensions(args.width, args.height)
-        .num_frames(args.frames)
-        .steps(args.steps);
-    if let Some(seed) = args.seed {
-        params = params.seed(seed);
-    }
+fn generation_params(args: &Args) -> Result<VideoParams, Box<dyn Error>> {
+    let mut params = VideoParams::default()
+        .with_prompt(&args.prompt)?
+        .with_output_dir(&args.output_dir)?
+        .with_dimensions(args.width.try_into()?, args.height.try_into()?)
+        .with_num_frames(args.frames.try_into()?)
+        .with_steps(args.steps.try_into()?)
+        .with_seed(args.seed);
     if let Some(path) = &args.reference_image {
-        params = params.reference_image(path);
+        params = params.with_reference_image(path)?;
     }
-    params
+    Ok(params)
 }
 
-fn prepare(args: &Args) -> Result<VideoGenerationParams, Box<dyn Error>> {
-    let generation = generation_params(args);
-    generation.validate()?;
+fn prepare(args: &Args) -> Result<VideoParams, Box<dyn Error>> {
+    let generation = generation_params(args)?;
+    if args.width == 0 || args.height == 0 || args.frames < 2 || args.steps == 0 {
+        return Err("provide positive dimensions and steps and at least two frames".into());
+    }
     if args.prompt.trim().is_empty() {
         return Err("--prompt must not be empty".into());
     }
@@ -257,7 +261,7 @@ mod tests {
             VideoPartition::from(PartitionArg::Ref2va),
             VideoPartition::Ref2va
         );
-        generation_params(&args).validate().unwrap();
+        let _ = generation_params(&args).unwrap();
         assert!(!args.output_dir.exists());
     }
 
@@ -312,7 +316,7 @@ mod tests {
     fn fresh_output_is_created_and_existing_entries_are_preserved() {
         let temp = TempDir::new();
         let args = temp.args(&[]);
-        prepare(&args).unwrap();
+        let _ = prepare(&args).unwrap();
         let marker = args.output_dir.join("keep");
         fs::write(&marker, b"unchanged").unwrap();
         assert!(run(args)
@@ -339,7 +343,7 @@ mod tests {
         assert!(prepare(&args).is_err());
         assert!(!args.output_dir.exists());
         args.reference_image = Some(args.dit.clone());
-        prepare(&args).unwrap();
+        let _ = prepare(&args).unwrap();
     }
 
     #[cfg(unix)]

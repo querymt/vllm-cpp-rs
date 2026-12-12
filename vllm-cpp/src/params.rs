@@ -12,10 +12,9 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use vllm_cpp_sys as ffi;
 
-use crate::abi::Compatibility;
+use crate::abi::check_abi;
 use crate::error::{invalid_configuration, Error};
-
-const NATIVE_DEFAULT_MAX_TOKENS: u32 = 16;
+use std::path::Path;
 
 /// Device selection for a text, transcription, or embedding engine.
 ///
@@ -66,11 +65,11 @@ pub enum SchedulerPolicy {
 }
 
 impl SchedulerPolicy {
-    pub(crate) const fn as_str(self) -> &'static str {
+    pub(crate) const fn as_cstr(self) -> &'static std::ffi::CStr {
         match self {
-            Self::Fcfs => "fcfs",
-            Self::Priority => "priority",
-            Self::LongestPrefixMatch => "lpm",
+            Self::Fcfs => c"fcfs",
+            Self::Priority => c"priority",
+            Self::LongestPrefixMatch => c"lpm",
         }
     }
 }
@@ -97,6 +96,599 @@ impl Toggle {
     }
 }
 
+/// Device selection for the separate native video engine.
+///
+/// Video numbering is independent of [`Device`]: CPU is `0`, CUDA is `1`, and
+/// there is no automatic selection. Explicit CUDA never falls back to CPU.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum VideoDevice {
+    #[default]
+    Cpu,
+    Cuda,
+}
+
+impl VideoDevice {
+    fn as_native(self) -> i32 {
+        match self {
+            Self::Cpu => 0,
+            Self::Cuda => 1,
+        }
+    }
+}
+
+/// Declared MiniMax-H3 DiT partition.
+///
+/// Leaving the partition unset on [`VideoModelParams`] preserves native
+/// validation and its guidance for checkpoints whose partition cannot be
+/// inferred safely.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum VideoPartition {
+    Fl2va,
+    Ref2va,
+}
+
+impl VideoPartition {
+    fn as_cstr(self) -> &'static std::ffi::CStr {
+        match self {
+            Self::Fl2va => c"fl2va",
+            Self::Ref2va => c"ref2va",
+        }
+    }
+}
+
+/// Borrowed audio for one blocking transcription call.
+///
+/// PCM samples are borrowed by [`TranscriptionParams`].
+/// Rust does not inspect, decode, or resample either input form. WAV decoding and
+/// the requirement for 16 kHz mono audio remain native behavior.
+#[derive(Debug, Clone, Copy)]
+pub enum TranscriptionInput<'a> {
+    WavFile(&'a Path),
+    Pcm {
+        samples: &'a [f32],
+        sample_rate: u32,
+    },
+}
+#[cfg(unix)]
+fn path_to_cstring(path: &Path, field: &'static str) -> Result<CString, Error> {
+    use std::os::unix::ffi::OsStrExt;
+
+    CString::new(path.as_os_str().as_bytes()).map_err(|_| Error::InteriorNul { field })
+}
+
+#[cfg(not(unix))]
+fn path_to_cstring(path: &Path, field: &'static str) -> Result<CString, Error> {
+    path.to_str()
+        .ok_or(Error::PathEncoding)
+        .and_then(|value| to_cstring(value, field))
+}
+
+fn frame_directory(path: &Path, field: &'static str) -> Result<CString, Error> {
+    let path = path_to_cstring(path, field)?;
+    // Both loops in minimax_h3_video.cpp use "%s/frame_%06lld.ppm".
+    // 06 is a MINIMUM width: the nonnegative int64_t reference index can
+    // use 19 digits. 512 - 7 ("/frame_") - 19 - 4 (".ppm") - 1 (NUL) = 481.
+    const MAX: usize = 512 - b"/frame_".len() - 19 - b".ppm".len() - 1;
+    if path.as_bytes().len() > MAX {
+        return Err(invalid_configuration(format!(
+            "{field} exceeds {MAX} bytes"
+        )));
+    }
+    Ok(path)
+}
+
+// Clones share immutable C allocations. Each setter replaces both the
+// owner and its raw pointer in that copy of the parameter struct.
+fn store(slot: &mut Option<Arc<CString>>, text: CString) -> *const c_char {
+    slot.insert(Arc::new(text)).as_ptr()
+}
+
+/// Load options shared by the text, transcription and embedding engines.
+#[derive(Clone, Debug)]
+#[must_use]
+pub struct ModelParams {
+    pub(crate) raw: ffi::vllm_model_params,
+    model_path: Option<Arc<CString>>,
+    tokenizer_config_path: Option<Arc<CString>>,
+    tool_parser: Option<Arc<CString>>,
+    reasoning_parser: Option<Arc<CString>>,
+    speculative_config: Option<Arc<CString>>,
+    kv_transfer_config: Option<Arc<CString>>,
+}
+
+// SAFETY: all pointers refer to immutable shared allocations, static
+// data or lifetime-bound samples. Native reads them only during a call.
+unsafe impl Send for ModelParams {}
+// SAFETY: shared access never mutates the raw struct or its pointees.
+unsafe impl Sync for ModelParams {}
+
+impl Default for ModelParams {
+    fn default() -> Self {
+        check_abi().expect("incompatible vllm.cpp ABI");
+        // SAFETY: the ABI check establishes the by-value return layout.
+        let raw = unsafe { ffi::vllm_model_params_default() };
+        Self {
+            raw,
+            model_path: Default::default(),
+            tokenizer_config_path: Default::default(),
+            tool_parser: Default::default(),
+            reasoning_parser: Default::default(),
+            speculative_config: Default::default(),
+            kv_transfer_config: Default::default(),
+        }
+    }
+}
+
+impl ModelParams {
+    pub fn with_model_path(mut self, value: impl AsRef<Path>) -> Result<Self, Error> {
+        self.raw.model_path = store(
+            &mut self.model_path,
+            path_to_cstring(value.as_ref(), "model_path")?,
+        );
+        Ok(self)
+    }
+
+    pub fn with_tokenizer_config_path(mut self, value: impl AsRef<Path>) -> Result<Self, Error> {
+        self.raw.tokenizer_config_path = store(
+            &mut self.tokenizer_config_path,
+            path_to_cstring(value.as_ref(), "tokenizer_config_path")?,
+        );
+        Ok(self)
+    }
+
+    pub fn with_tool_parser(mut self, value: impl AsRef<str>) -> Result<Self, Error> {
+        self.raw.tool_parser = store(
+            &mut self.tool_parser,
+            to_cstring(value.as_ref(), "tool_parser")?,
+        );
+        Ok(self)
+    }
+
+    pub fn with_reasoning_parser(mut self, value: impl AsRef<str>) -> Result<Self, Error> {
+        self.raw.reasoning_parser = store(
+            &mut self.reasoning_parser,
+            to_cstring(value.as_ref(), "reasoning_parser")?,
+        );
+        Ok(self)
+    }
+
+    pub fn with_speculative_config(mut self, value: impl AsRef<str>) -> Result<Self, Error> {
+        self.raw.speculative_config = store(
+            &mut self.speculative_config,
+            to_cstring(value.as_ref(), "speculative_config")?,
+        );
+        Ok(self)
+    }
+
+    pub fn with_kv_transfer_config(mut self, value: impl AsRef<str>) -> Result<Self, Error> {
+        self.raw.kv_transfer_config = store(
+            &mut self.kv_transfer_config,
+            to_cstring(value.as_ref(), "kv_transfer_config")?,
+        );
+        Ok(self)
+    }
+
+    pub fn with_block_size(mut self, value: i32) -> Self {
+        self.raw.block_size = value;
+        self
+    }
+
+    pub fn with_num_blocks(mut self, value: i32) -> Self {
+        self.raw.num_blocks = value;
+        self
+    }
+
+    pub fn with_max_model_len(mut self, value: i32) -> Self {
+        self.raw.max_model_len = value;
+        self
+    }
+
+    pub fn with_max_num_seqs(mut self, value: i32) -> Self {
+        self.raw.max_num_seqs = value;
+        self
+    }
+
+    pub fn with_prefix_caching(mut self, value: Toggle) -> Self {
+        self.raw.enable_prefix_caching = value.as_native();
+        self
+    }
+
+    pub fn with_max_num_batched_tokens(mut self, value: i32) -> Self {
+        self.raw.max_num_batched_tokens = value;
+        self
+    }
+
+    pub fn with_scheduler(mut self, value: SchedulerPolicy) -> Self {
+        self.raw.scheduling_policy = value.as_cstr().as_ptr();
+        self
+    }
+
+    pub fn with_jump_forward(mut self, value: Toggle) -> Self {
+        self.raw.enable_jump_forward = value.as_native();
+        self
+    }
+
+    pub fn with_device(mut self, value: Device) -> Self {
+        self.raw.device = value.as_native();
+        self
+    }
+
+    pub fn with_gpu_memory_utilization(mut self, value: f64) -> Self {
+        self.raw.gpu_memory_utilization = value;
+        self
+    }
+
+    pub fn with_kv_cache_memory_bytes(mut self, value: i64) -> Self {
+        self.raw.kv_cache_memory_bytes = value;
+        self
+    }
+}
+/// A WAV path or borrowed PCM samples for one transcription.
+#[derive(Clone, Debug)]
+#[must_use]
+pub struct TranscriptionParams<'a> {
+    pub(crate) raw: ffi::vllm_transcription_params,
+    path: Option<Arc<CString>>,
+    samples: Option<&'a [f32]>,
+}
+
+// SAFETY: all pointers refer to immutable shared allocations, static
+// data or lifetime-bound samples. Native reads them only during a call.
+unsafe impl Send for TranscriptionParams<'_> {}
+// SAFETY: shared access never mutates the raw struct or its pointees.
+unsafe impl Sync for TranscriptionParams<'_> {}
+
+impl Default for TranscriptionParams<'_> {
+    fn default() -> Self {
+        check_abi().expect("incompatible vllm.cpp ABI");
+        // SAFETY: the ABI check establishes the by-value return layout.
+        let raw = unsafe { ffi::vllm_transcription_params_default() };
+        Self {
+            raw,
+            path: Default::default(),
+            samples: Default::default(),
+        }
+    }
+}
+
+impl<'a> TranscriptionParams<'a> {
+    pub fn with_input(mut self, input: TranscriptionInput<'a>) -> Result<Self, Error> {
+        match input {
+            TranscriptionInput::WavFile(path) => {
+                self.raw.audio_path = store(&mut self.path, path_to_cstring(path, "WAV path")?);
+                self.samples = None;
+                self.raw.pcm = ptr::null();
+                self.raw.sample_rate = 0;
+                self.raw.n_samples = 0;
+            }
+            TranscriptionInput::Pcm {
+                samples,
+                sample_rate,
+            } => {
+                self.path = None;
+                self.raw.audio_path = ptr::null();
+                self.samples = Some(samples);
+                self.raw.pcm = samples.as_ptr();
+                self.raw.n_samples = i64::try_from(samples.len())
+                    .map_err(|_| invalid_configuration("too many PCM samples"))?;
+                self.raw.sample_rate = i32::try_from(sample_rate)
+                    .map_err(|_| invalid_configuration("sample rate exceeds i32"))?;
+            }
+        }
+        Ok(self)
+    }
+}
+/// Checkpoint paths and device for a video engine.
+#[derive(Clone, Debug)]
+#[must_use]
+pub struct VideoModelParams {
+    pub(crate) raw: ffi::vllm_video_model_params,
+    dit_path: Option<Arc<CString>>,
+    encoder_path: Option<Arc<CString>>,
+    tokenizer_path: Option<Arc<CString>>,
+    video_vae_path: Option<Arc<CString>>,
+    video_vae_config_path: Option<Arc<CString>>,
+    audio_vae_path: Option<Arc<CString>>,
+    audio_vae_config_path: Option<Arc<CString>>,
+    prompt_embeds_path: Option<Arc<CString>>,
+}
+
+// SAFETY: all pointers refer to immutable shared allocations, static
+// data or lifetime-bound samples. Native reads them only during a call.
+unsafe impl Send for VideoModelParams {}
+// SAFETY: shared access never mutates the raw struct or its pointees.
+unsafe impl Sync for VideoModelParams {}
+
+impl Default for VideoModelParams {
+    fn default() -> Self {
+        check_abi().expect("incompatible vllm.cpp ABI");
+        // SAFETY: the ABI check establishes the by-value return layout.
+        let raw = unsafe { ffi::vllm_video_model_params_default() };
+        Self {
+            raw,
+            dit_path: Default::default(),
+            encoder_path: Default::default(),
+            tokenizer_path: Default::default(),
+            video_vae_path: Default::default(),
+            video_vae_config_path: Default::default(),
+            audio_vae_path: Default::default(),
+            audio_vae_config_path: Default::default(),
+            prompt_embeds_path: Default::default(),
+        }
+    }
+}
+
+impl VideoModelParams {
+    pub fn with_dit_path(mut self, value: impl AsRef<Path>) -> Result<Self, Error> {
+        self.raw.dit_path = store(
+            &mut self.dit_path,
+            path_to_cstring(value.as_ref(), "dit_path")?,
+        );
+        Ok(self)
+    }
+
+    pub fn with_encoder_path(mut self, value: impl AsRef<Path>) -> Result<Self, Error> {
+        self.raw.encoder_path = store(
+            &mut self.encoder_path,
+            path_to_cstring(value.as_ref(), "encoder_path")?,
+        );
+        Ok(self)
+    }
+
+    pub fn with_tokenizer_path(mut self, value: impl AsRef<Path>) -> Result<Self, Error> {
+        self.raw.tokenizer_path = store(
+            &mut self.tokenizer_path,
+            path_to_cstring(value.as_ref(), "tokenizer_path")?,
+        );
+        Ok(self)
+    }
+
+    pub fn with_video_vae_path(mut self, value: impl AsRef<Path>) -> Result<Self, Error> {
+        self.raw.video_vae_path = store(
+            &mut self.video_vae_path,
+            path_to_cstring(value.as_ref(), "video_vae_path")?,
+        );
+        Ok(self)
+    }
+
+    pub fn with_video_vae_config_path(mut self, value: impl AsRef<Path>) -> Result<Self, Error> {
+        self.raw.video_vae_config_path = store(
+            &mut self.video_vae_config_path,
+            path_to_cstring(value.as_ref(), "video_vae_config_path")?,
+        );
+        Ok(self)
+    }
+
+    pub fn with_audio_vae_path(mut self, value: impl AsRef<Path>) -> Result<Self, Error> {
+        self.raw.audio_vae_path = store(
+            &mut self.audio_vae_path,
+            path_to_cstring(value.as_ref(), "audio_vae_path")?,
+        );
+        Ok(self)
+    }
+
+    pub fn with_audio_vae_config_path(mut self, value: impl AsRef<Path>) -> Result<Self, Error> {
+        self.raw.audio_vae_config_path = store(
+            &mut self.audio_vae_config_path,
+            path_to_cstring(value.as_ref(), "audio_vae_config_path")?,
+        );
+        Ok(self)
+    }
+
+    pub fn with_prompt_embeds_path(mut self, value: impl AsRef<Path>) -> Result<Self, Error> {
+        self.raw.prompt_embeds_path = store(
+            &mut self.prompt_embeds_path,
+            path_to_cstring(value.as_ref(), "prompt_embeds_path")?,
+        );
+        Ok(self)
+    }
+
+    pub fn with_partition(mut self, value: VideoPartition) -> Self {
+        self.raw.partition = value.as_cstr().as_ptr();
+        self
+    }
+
+    pub fn with_device(mut self, value: VideoDevice) -> Self {
+        self.raw.device = value.as_native();
+        self
+    }
+
+    pub fn with_dequant_bf16(mut self, value: bool) -> Self {
+        self.raw.dequant_bf16 = i32::from(value);
+        self
+    }
+
+    pub fn with_fp4_resident(mut self, value: bool) -> Self {
+        self.raw.fp4_resident = i32::from(value);
+        self
+    }
+}
+/// Options for generating frames and WAV audio.
+#[derive(Clone, Debug)]
+#[must_use]
+pub struct VideoParams {
+    pub(crate) raw: ffi::vllm_video_params,
+    prompt: Option<Arc<CString>>,
+    output_dir: Option<Arc<CString>>,
+    first_frame: Option<Arc<CString>>,
+    last_frame: Option<Arc<CString>>,
+    reference_image: Option<Arc<CString>>,
+    reference_video: Option<Arc<CString>>,
+    reference_audio: Option<Arc<CString>>,
+}
+
+// SAFETY: all pointers refer to immutable shared allocations, static
+// data or lifetime-bound samples. Native reads them only during a call.
+unsafe impl Send for VideoParams {}
+// SAFETY: shared access never mutates the raw struct or its pointees.
+unsafe impl Sync for VideoParams {}
+
+impl Default for VideoParams {
+    fn default() -> Self {
+        check_abi().expect("incompatible vllm.cpp ABI");
+        // SAFETY: the ABI check establishes the by-value return layout.
+        let raw = unsafe { ffi::vllm_video_params_default() };
+        Self {
+            raw,
+            prompt: Default::default(),
+            output_dir: Default::default(),
+            first_frame: Default::default(),
+            last_frame: Default::default(),
+            reference_image: Default::default(),
+            reference_video: Default::default(),
+            reference_audio: Default::default(),
+        }
+    }
+}
+
+impl VideoParams {
+    pub fn with_prompt(mut self, value: impl AsRef<str>) -> Result<Self, Error> {
+        self.raw.prompt = store(&mut self.prompt, to_cstring(value.as_ref(), "prompt")?);
+        Ok(self)
+    }
+
+    pub fn with_output_dir(mut self, value: impl AsRef<Path>) -> Result<Self, Error> {
+        self.raw.output_dir = store(
+            &mut self.output_dir,
+            frame_directory(value.as_ref(), "output_dir")?,
+        );
+        Ok(self)
+    }
+
+    pub fn with_first_frame(mut self, value: impl AsRef<Path>) -> Result<Self, Error> {
+        self.raw.first_frame = store(
+            &mut self.first_frame,
+            path_to_cstring(value.as_ref(), "first_frame")?,
+        );
+        Ok(self)
+    }
+
+    pub fn with_last_frame(mut self, value: impl AsRef<Path>) -> Result<Self, Error> {
+        self.raw.last_frame = store(
+            &mut self.last_frame,
+            path_to_cstring(value.as_ref(), "last_frame")?,
+        );
+        Ok(self)
+    }
+
+    pub fn with_reference_image(mut self, value: impl AsRef<Path>) -> Result<Self, Error> {
+        self.raw.ref_image = store(
+            &mut self.reference_image,
+            path_to_cstring(value.as_ref(), "reference_image")?,
+        );
+        Ok(self)
+    }
+
+    pub fn with_reference_video(mut self, value: impl AsRef<Path>) -> Result<Self, Error> {
+        self.raw.ref_video = store(
+            &mut self.reference_video,
+            frame_directory(value.as_ref(), "reference_video")?,
+        );
+        Ok(self)
+    }
+
+    pub fn with_reference_audio(mut self, value: impl AsRef<Path>) -> Result<Self, Error> {
+        self.raw.ref_audio = store(
+            &mut self.reference_audio,
+            path_to_cstring(value.as_ref(), "reference_audio")?,
+        );
+        Ok(self)
+    }
+
+    pub fn with_num_frames(mut self, value: i32) -> Self {
+        self.raw.num_frames = value;
+        self
+    }
+
+    pub fn with_steps(mut self, value: i32) -> Self {
+        self.raw.steps = value;
+        self
+    }
+
+    pub fn with_noise_augmentation(mut self, value: f32) -> Self {
+        self.raw.noise_aug = value;
+        self
+    }
+
+    pub fn with_dimensions(mut self, width: i32, height: i32) -> Self {
+        self.raw.width = width;
+        self.raw.height = height;
+        self
+    }
+
+    pub fn with_seed(mut self, value: Option<u64>) -> Self {
+        self.raw.seed = value.unwrap_or_default();
+        self.raw.has_seed = i32::from(value.is_some());
+        self
+    }
+}
+/// Inputs to native ffmpeg argument composition.
+#[derive(Clone, Debug)]
+#[must_use]
+pub struct VideoMuxParams {
+    pub(crate) raw: ffi::vllm_video_mux_params,
+    frame_pattern: Option<Arc<CString>>,
+    output_path: Option<Arc<CString>>,
+    audio_path: Option<Arc<CString>>,
+}
+
+// SAFETY: all pointers refer to immutable shared allocations, static
+// data or lifetime-bound samples. Native reads them only during a call.
+unsafe impl Send for VideoMuxParams {}
+// SAFETY: shared access never mutates the raw struct or its pointees.
+unsafe impl Sync for VideoMuxParams {}
+
+impl Default for VideoMuxParams {
+    fn default() -> Self {
+        check_abi().expect("incompatible vllm.cpp ABI");
+        // SAFETY: the ABI check establishes the by-value return layout.
+        let raw = unsafe { ffi::vllm_video_mux_params_default() };
+        Self {
+            raw,
+            frame_pattern: Default::default(),
+            output_path: Default::default(),
+            audio_path: Default::default(),
+        }
+    }
+}
+
+impl VideoMuxParams {
+    pub fn with_frame_pattern(mut self, value: impl AsRef<Path>) -> Result<Self, Error> {
+        self.raw.frames = store(
+            &mut self.frame_pattern,
+            path_to_cstring(value.as_ref(), "frame_pattern")?,
+        );
+        Ok(self)
+    }
+
+    pub fn with_output_path(mut self, value: impl AsRef<Path>) -> Result<Self, Error> {
+        self.raw.output_path = store(
+            &mut self.output_path,
+            path_to_cstring(value.as_ref(), "output_path")?,
+        );
+        Ok(self)
+    }
+
+    pub fn with_audio_path(mut self, value: impl AsRef<Path>) -> Result<Self, Error> {
+        self.raw.audio_path = store(
+            &mut self.audio_path,
+            path_to_cstring(value.as_ref(), "audio_path")?,
+        );
+        Ok(self)
+    }
+
+    pub fn with_fps(mut self, value: i32) -> Self {
+        self.raw.fps = value;
+        self
+    }
+
+    pub fn with_crf(mut self, value: i32) -> Self {
+        self.raw.crf = value;
+        self
+    }
+}
 type DynLogitsProcessor = dyn Fn(&[i32], &mut [f32]) + Send + Sync + 'static;
 
 struct LogitsProcessor(Option<Box<DynLogitsProcessor>>);
@@ -128,302 +720,200 @@ pub enum StructuredOutput {
     JsonObject,
 }
 
-/// Owned sampling configuration for one generation request.
-#[derive(Clone, Debug)]
-pub struct SamplingParams {
-    temperature: f32,
-    top_p: f32,
-    top_k: i32,
-    min_p: f32,
-    max_tokens: Option<u32>,
-    seed: Option<u64>,
-    presence_penalty: f32,
-    frequency_penalty: f32,
-    repetition_penalty: f32,
-    min_tokens: u32,
-    ignore_eos: bool,
-    stop: Vec<String>,
-    structured_output: Option<StructuredOutput>,
-    logits_processor: Option<Arc<LogitsProcessor>>,
+#[derive(Clone, Debug, Default)]
+struct StringList {
+    values: Vec<Arc<CString>>,
+    pointers: Arc<[*const c_char]>,
 }
+
+impl StringList {
+    fn refresh(&mut self) -> *const *const c_char {
+        self.pointers = self.values.iter().map(|value| value.as_ptr()).collect();
+        self.pointers.as_ptr()
+    }
+}
+
+/// Sampling options reusable across requests.
+#[derive(Clone, Debug)]
+#[must_use]
+pub struct SamplingParams {
+    pub(crate) raw: ffi::vllm_sampling_params,
+    stop: StringList,
+    constraint: Option<Arc<CString>>,
+    choices: StringList,
+    processor: Option<Arc<LogitsProcessor>>,
+}
+
+// SAFETY: all pointers refer to immutable shared allocations, static
+// data or lifetime-bound samples. Native reads them only during a call.
+unsafe impl Send for SamplingParams {}
+// SAFETY: shared access never mutates the raw struct or its pointees.
+unsafe impl Sync for SamplingParams {}
 
 impl Default for SamplingParams {
     fn default() -> Self {
+        check_abi().expect("incompatible vllm.cpp ABI");
+        // SAFETY: the ABI check establishes the by-value return layout.
+        let raw = unsafe { ffi::vllm_sampling_params_default() };
         Self {
-            temperature: 1.0,
-            top_p: 1.0,
-            top_k: 0,
-            min_p: 0.0,
-            max_tokens: Some(NATIVE_DEFAULT_MAX_TOKENS),
-            seed: None,
-            presence_penalty: 0.0,
-            frequency_penalty: 0.0,
-            repetition_penalty: 1.0,
-            min_tokens: 0,
-            ignore_eos: false,
-            stop: Vec::new(),
-            structured_output: None,
-            logits_processor: None,
+            raw,
+            stop: Default::default(),
+            constraint: Default::default(),
+            choices: Default::default(),
+            processor: Default::default(),
         }
     }
 }
 
 impl SamplingParams {
-    /// Returns deterministic argmax sampling with native defaults otherwise.
-    #[must_use]
+    pub fn with_temperature(mut self, value: f32) -> Self {
+        self.raw.temperature = value;
+        self
+    }
+
+    pub fn with_top_p(mut self, value: f32) -> Self {
+        self.raw.top_p = value;
+        self
+    }
+
+    pub fn with_top_k(mut self, value: i32) -> Self {
+        self.raw.top_k = value;
+        self
+    }
+
+    pub fn with_min_p(mut self, value: f32) -> Self {
+        self.raw.min_p = value;
+        self
+    }
+
+    /// Nonpositive values request unbounded generation.
+    pub fn with_max_tokens(mut self, value: i32) -> Self {
+        self.raw.max_tokens = value;
+        self
+    }
+
+    pub fn with_presence_penalty(mut self, value: f32) -> Self {
+        self.raw.presence_penalty = value;
+        self
+    }
+
+    pub fn with_frequency_penalty(mut self, value: f32) -> Self {
+        self.raw.frequency_penalty = value;
+        self
+    }
+
+    pub fn with_repetition_penalty(mut self, value: f32) -> Self {
+        self.raw.repetition_penalty = value;
+        self
+    }
+
+    pub fn with_min_tokens(mut self, value: i32) -> Self {
+        self.raw.min_tokens = value;
+        self
+    }
+
+    pub fn with_ignore_eos(mut self, value: bool) -> Self {
+        self.raw.ignore_eos = i32::from(value);
+        self
+    }
+
+    /// Native casts `Some(u64::MAX)` to -1, meaning unseeded.
+    pub fn with_seed(mut self, value: Option<u64>) -> Self {
+        self.raw.seed = value.unwrap_or_default();
+        self.raw.has_seed = i32::from(value.is_some());
+        self
+    }
+
     pub fn greedy() -> Self {
-        Self::default().temperature(0.0)
+        Self::default().with_temperature(0.0)
     }
 
-    #[must_use]
-    pub fn temperature(mut self, value: f32) -> Self {
-        self.temperature = value;
-        self
+    /// Appends one owned stop string.
+    pub fn with_stop(mut self, value: &str) -> Result<Self, Error> {
+        self.stop
+            .values
+            .push(Arc::new(to_cstring(value, "stop string")?));
+        self.raw.n_stop = length_to_i32(self.stop.values.len(), "stop strings")?;
+        self.raw.stop = self.stop.refresh();
+        Ok(self)
     }
 
-    #[must_use]
-    pub fn top_p(mut self, value: f32) -> Self {
-        self.top_p = value;
-        self
+    /// Replaces any previous constraint.
+    pub fn with_structured_output(mut self, output: StructuredOutput) -> Result<Self, Error> {
+        self.raw.structured_json = ptr::null();
+        self.raw.structured_regex = ptr::null();
+        self.raw.structured_grammar = ptr::null();
+        self.raw.structured_choice = ptr::null();
+        self.raw.n_structured_choice = 0;
+        self.raw.structured_json_object = 0;
+        self.constraint = None;
+        self.choices = StringList::default();
+        match output {
+            StructuredOutput::JsonSchema(value) => {
+                self.raw.structured_json =
+                    store(&mut self.constraint, to_cstring(&value, "JSON schema")?)
+            }
+            StructuredOutput::Regex(value) => {
+                self.raw.structured_regex = store(
+                    &mut self.constraint,
+                    to_cstring(&value, "structured regex")?,
+                )
+            }
+            StructuredOutput::Grammar(value) => {
+                self.raw.structured_grammar = store(
+                    &mut self.constraint,
+                    to_cstring(&value, "structured grammar")?,
+                )
+            }
+            StructuredOutput::JsonObject => self.raw.structured_json_object = 1,
+            StructuredOutput::Choice(values) => {
+                if values.is_empty() {
+                    return Err(invalid_configuration("structured choices cannot be empty"));
+                }
+                self.raw.n_structured_choice = length_to_i32(values.len(), "structured choices")?;
+                self.choices.values = values
+                    .iter()
+                    .map(|v| to_cstring(v, "structured choice").map(Arc::new))
+                    .collect::<Result<_, _>>()?;
+                self.raw.structured_choice = self.choices.refresh();
+            }
+        }
+        Ok(self)
     }
 
-    #[must_use]
-    pub fn top_k(mut self, value: i32) -> Self {
-        self.top_k = value;
-        self
-    }
-
-    #[must_use]
-    pub fn min_p(mut self, value: f32) -> Self {
-        self.min_p = value;
-        self
-    }
-
-    /// Sets a finite generation limit.
-    ///
-    /// Zero is invalid; use [`unbounded`](Self::unbounded) to request native
-    /// unbounded generation explicitly.
-    #[must_use]
-    pub fn max_tokens(mut self, value: u32) -> Self {
-        self.max_tokens = Some(value);
-        self
-    }
-
-    /// Removes the generation limit.
-    #[must_use]
-    pub fn unbounded(mut self) -> Self {
-        self.max_tokens = None;
-        self
-    }
-
-    #[must_use]
-    pub fn seed(mut self, value: u64) -> Self {
-        self.seed = Some(value);
-        self
-    }
-
-    #[must_use]
-    pub fn clear_seed(mut self) -> Self {
-        self.seed = None;
-        self
-    }
-
-    #[must_use]
-    pub fn presence_penalty(mut self, value: f32) -> Self {
-        self.presence_penalty = value;
-        self
-    }
-
-    #[must_use]
-    pub fn frequency_penalty(mut self, value: f32) -> Self {
-        self.frequency_penalty = value;
-        self
-    }
-
-    #[must_use]
-    pub fn repetition_penalty(mut self, value: f32) -> Self {
-        self.repetition_penalty = value;
-        self
-    }
-
-    #[must_use]
-    pub fn min_tokens(mut self, value: u32) -> Self {
-        self.min_tokens = value;
-        self
-    }
-
-    #[must_use]
-    pub fn ignore_eos(mut self, value: bool) -> Self {
-        self.ignore_eos = value;
-        self
-    }
-
-    #[must_use]
-    pub fn stop(mut self, value: impl Into<String>) -> Self {
-        self.stop.push(value.into());
-        self
-    }
-
-    #[must_use]
-    pub fn stop_all<I, S>(mut self, values: I) -> Self
-    where
-        I: IntoIterator<Item = S>,
-        S: Into<String>,
-    {
-        self.stop.extend(values.into_iter().map(Into::into));
-        self
-    }
-
-    #[must_use]
-    pub fn structured_output(mut self, value: StructuredOutput) -> Self {
-        self.structured_output = Some(value);
-        self
-    }
-
-    /// Installs a host-side processor that can inspect generated token IDs and
-    /// mutate one request's logits before each sampling step.
-    ///
-    /// The processor may run concurrently for different requests, so it must be
-    /// `Send + Sync`. Cloned parameters share the processor. A panic is contained
-    /// before the C boundary and reported as [`Error::LogitsProcessorPanicked`]
-    /// after the bounded generation call or from [`crate::Request::wait`]. The
-    /// callback state remains registered through the call or request lifetime;
-    /// stale native invocations after cleanup become no-ops.
-    #[must_use]
-    pub fn logits_processor<F>(mut self, processor: F) -> Self
+    /// Runs on the sampling worker. Do not block on this engine. NaNs are
+    /// masked with negative infinity, including on panic. A panic disables
+    /// the processor for this request but does not stop native generation.
+    pub fn with_logits_processor<F>(mut self, processor: F) -> Self
     where
         F: Fn(&[i32], &mut [f32]) + Send + Sync + 'static,
     {
-        self.logits_processor = Some(Arc::new(LogitsProcessor(Some(Box::new(processor)))));
+        self.processor = Some(Arc::new(LogitsProcessor(Some(Box::new(processor)))));
         self
     }
 
-    /// Removes a previously configured custom logits processor.
-    #[must_use]
-    pub fn clear_logits_processor(mut self) -> Self {
-        self.logits_processor = None;
-        self
-    }
-
-    pub(crate) fn marshal(
+    // Only the registration must survive submission; the strings are
+    // borrowed from self until native has copied them.
+    pub(crate) fn for_request(
         &self,
-        compatibility: &Compatibility,
         engine: usize,
-    ) -> Result<MarshaledSamplingParams, Error> {
-        MarshaledSamplingParams::new(self, compatibility, engine)
+    ) -> Result<
+        (
+            ffi::vllm_sampling_params,
+            Option<LogitsProcessorRegistration>,
+        ),
+        Error,
+    > {
+        let mut raw = self.raw;
+        let Some(callback) = &self.processor else {
+            return Ok((raw, None));
+        };
+        let registration = LogitsProcessorRegistration::new(callback.clone(), engine)?;
+        raw.logits_processor = Some(logits_processor_trampoline);
+        raw.logits_processor_user_data = registration.user_data();
+        Ok((raw, Some(registration)))
     }
 }
-
-pub(crate) struct MarshaledSamplingParams {
-    raw: ffi::vllm_sampling_params,
-    _stop: Vec<CString>,
-    _stop_pointers: Vec<*const c_char>,
-    _structured_string: Option<CString>,
-    _choices: Vec<CString>,
-    _choice_pointers: Vec<*const c_char>,
-    logits_processor: Option<LogitsProcessorRegistration>,
-}
-
-impl MarshaledSamplingParams {
-    fn new(
-        params: &SamplingParams,
-        compatibility: &Compatibility,
-        engine: usize,
-    ) -> Result<Self, Error> {
-        let mut raw = compatibility.sampling_params_default();
-        raw.temperature = params.temperature;
-        raw.top_p = params.top_p;
-        raw.top_k = params.top_k;
-        raw.min_p = params.min_p;
-        raw.max_tokens = optional_u32_to_i32(params.max_tokens, "max_tokens")?;
-        raw.seed = params.seed.unwrap_or(0);
-        raw.has_seed = i32::from(params.seed.is_some());
-        raw.presence_penalty = params.presence_penalty;
-        raw.frequency_penalty = params.frequency_penalty;
-        raw.repetition_penalty = params.repetition_penalty;
-        raw.min_tokens = u32_to_i32(params.min_tokens, "min_tokens")?;
-        raw.ignore_eos = i32::from(params.ignore_eos);
-
-        let stop = strings_to_cstrings(&params.stop, "stop string")?;
-        let stop_pointers = stop.iter().map(|value| value.as_ptr()).collect::<Vec<_>>();
-        raw.stop = pointer_or_null(&stop_pointers);
-        raw.n_stop = length_to_i32(stop_pointers.len(), "stop strings")?;
-
-        let mut structured_string = None;
-        let mut choices = Vec::new();
-        let mut choice_pointers = Vec::new();
-        if let Some(structured) = &params.structured_output {
-            match structured {
-                StructuredOutput::JsonSchema(value) => {
-                    structured_string = Some(to_cstring(value, "JSON schema")?);
-                    raw.structured_json = structured_string.as_ref().unwrap().as_ptr();
-                }
-                StructuredOutput::Regex(value) => {
-                    structured_string = Some(to_cstring(value, "structured regex")?);
-                    raw.structured_regex = structured_string.as_ref().unwrap().as_ptr();
-                }
-                StructuredOutput::Choice(values) => {
-                    if values.is_empty() {
-                        return Err(invalid_configuration(
-                            "structured choices must contain at least one value",
-                        ));
-                    }
-                    choices = strings_to_cstrings(values, "structured choice")?;
-                    choice_pointers = choices
-                        .iter()
-                        .map(|value| value.as_ptr())
-                        .collect::<Vec<_>>();
-                    raw.structured_choice = pointer_or_null(&choice_pointers);
-                    raw.n_structured_choice =
-                        length_to_i32(choice_pointers.len(), "structured choices")?;
-                }
-                StructuredOutput::Grammar(value) => {
-                    structured_string = Some(to_cstring(value, "structured grammar")?);
-                    raw.structured_grammar = structured_string.as_ref().unwrap().as_ptr();
-                }
-                StructuredOutput::JsonObject => raw.structured_json_object = 1,
-            }
-        }
-
-        let mut logits_processor = None;
-        if let Some(processor) = &params.logits_processor {
-            if params.max_tokens.is_none() {
-                return Err(invalid_configuration(
-                    "custom logits processors require bounded max_tokens because the native callback cannot abort generation",
-                ));
-            }
-            let registration = LogitsProcessorRegistration::new(Arc::clone(processor), engine)?;
-            raw.logits_processor = Some(logits_processor_trampoline);
-            raw.logits_processor_user_data = registration.user_data();
-            logits_processor = Some(registration);
-        }
-
-        Ok(Self {
-            raw,
-            _stop: stop,
-            _stop_pointers: stop_pointers,
-            _structured_string: structured_string,
-            _choices: choices,
-            _choice_pointers: choice_pointers,
-            logits_processor,
-        })
-    }
-
-    pub(crate) const fn raw(&self) -> &ffi::vllm_sampling_params {
-        &self.raw
-    }
-
-    pub(crate) fn logits_processor_error(&self) -> Option<Error> {
-        self.logits_processor
-            .as_ref()
-            .and_then(LogitsProcessorRegistration::error)
-    }
-
-    pub(crate) fn take_logits_processor(&mut self) -> Option<LogitsProcessorRegistration> {
-        self.logits_processor.take()
-    }
-}
-
 const PROCESSOR_OK: u8 = 0;
 const PROCESSOR_PANICKED: u8 = 1;
 const PROCESSOR_INVALID_INPUT: u8 = 2;
@@ -614,36 +1104,6 @@ fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 pub(crate) fn to_cstring(value: &str, field: &'static str) -> Result<CString, Error> {
     CString::new(value).map_err(|_| Error::InteriorNul { field })
-}
-
-fn strings_to_cstrings(values: &[String], field: &'static str) -> Result<Vec<CString>, Error> {
-    values
-        .iter()
-        .map(|value| to_cstring(value, field))
-        .collect()
-}
-
-fn pointer_or_null(values: &[*const c_char]) -> *const *const c_char {
-    if values.is_empty() {
-        ptr::null()
-    } else {
-        values.as_ptr()
-    }
-}
-
-fn optional_u32_to_i32(value: Option<u32>, field: &'static str) -> Result<i32, Error> {
-    match value {
-        Some(0) => Err(invalid_configuration(format!(
-            "{field} must be greater than zero; use unbounded() for no limit"
-        ))),
-        Some(value) => u32_to_i32(value, field),
-        None => Ok(0),
-    }
-}
-
-fn u32_to_i32(value: u32, field: &'static str) -> Result<i32, Error> {
-    i32::try_from(value)
-        .map_err(|_| invalid_configuration(format!("{field} exceeds native i32 range")))
 }
 
 fn length_to_i32(value: usize, field: &'static str) -> Result<i32, Error> {
