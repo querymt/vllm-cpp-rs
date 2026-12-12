@@ -13,7 +13,7 @@ categories = ["api-bindings", "science"]
 
 [features]
 default = ["bundled", "hf"]
-hf = ["dep:hf-hub"]
+hf = ["dep:hf-hub", "dep:serde_json"]
 bundled = ["vllm-cpp-sys/bundled"]
 system = ["vllm-cpp-sys/system"]
 dynamic-link = ["vllm-cpp-sys/dynamic-link"]
