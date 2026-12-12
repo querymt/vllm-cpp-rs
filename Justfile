@@ -30,10 +30,9 @@ lint:
 test:
     env -u VLLM_CPP_TEST_MODEL cargo test --locked --workspace --all-targets
 
-# Run the Qwen3 tests with a prepared local model directory.
-test-models model:
-    test -d {{ quote(model) }}
-    VLLM_CPP_TEST_MODEL="$(cd {{ quote(model) }} && pwd)" cargo test --locked -p vllm-cpp --release --test qwen3 -- --test-threads=1
+# Run the ignored CPU tests against pinned Gemma and the Qwen-specific checkpoint.
+test-models:
+    cargo test --locked -p vllm-cpp --test models -- --ignored
 
 # Verify both crates as packaged without uploading them.
 package:

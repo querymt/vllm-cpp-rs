@@ -406,4 +406,13 @@ fn chat_uses_the_model_template() {
     assert_eq!(response["choices"][0]["message"]["content"], "bcb");
     assert_eq!(response["usage"]["prompt_tokens"], 4); // Template produces "b a".
     assert_eq!(response["usage"]["completion_tokens"], 3);
+
+    #[cfg(feature = "serde")]
+    {
+        let typed = engine
+            .chat(&serde_json::from_str(request).unwrap())
+            .unwrap();
+        assert_eq!(typed["choices"], response["choices"]);
+        assert_eq!(typed["usage"], response["usage"]);
+    }
 }

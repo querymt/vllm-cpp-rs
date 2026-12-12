@@ -25,6 +25,7 @@ env:
   CMAKE_C_COMPILER_LAUNCHER: ccache
   CMAKE_CXX_COMPILER_LAUNCHER: ccache
   CMAKE_CUDA_COMPILER_LAUNCHER: ccache
+  VLLM_CPP_CPU_THREADS: '2'
 
 jobs:
   lint:
@@ -41,7 +42,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2.9.2
       - run: cargo fmt --all -- --check
       - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
-      - run: cargo doc --locked --workspace --all-features --no-deps
+      - run: cargo doc --locked --workspace --features serde --no-deps
         env:
           RUSTDOCFLAGS: '-D warnings'
 
@@ -79,10 +80,10 @@ jobs:
         uses: Swatinem/rust-cache@v2.9.2
         with:
           cache-directories: ~/.cache/ccache
-      - run: cargo test --locked --workspace --all-targets
-      - name: Test offline native text lifecycle
-        if: hashFiles('vllm-cpp/tests/tiny_model_smoke.rs') != ''
-        run: VLLM_CPP_CPU_THREADS=2 cargo test --locked -p vllm-cpp --test tiny_model_smoke -- --nocapture
+      - name: Run offline tiers A-C, including typed chat
+        run: cargo test --locked --workspace --lib --tests --features serde
+      - name: Build examples
+        run: cargo build --locked -p vllm-cpp --examples
 
   link-modes:
     runs-on: ubuntu-24.04
@@ -135,7 +136,8 @@ jobs:
       - *rust
       - *linux-deps
       - *native-cache
-      - run: cargo test --locked --workspace --all-targets
+      - name: Run offline tiers A-C
+        run: cargo test --locked --workspace --lib --tests
 
   macos-metal:
     runs-on: macos-15
@@ -144,7 +146,8 @@ jobs:
       - *rust
       - run: brew install ccache
       - *native-cache
-      - run: cargo test --locked --workspace --all-targets --features metal
+      - name: Run offline tiers A-C with Metal compiled in
+        run: cargo test --locked --workspace --lib --tests --features metal
 
   cuda:
     runs-on: ubuntu-24.04
@@ -208,7 +211,7 @@ jobs:
       - *rust
       - *linux-deps
       - *native-cache
-      - name: Run model-free tests with native ASan and UBSan
+      - name: Run offline safe-crate tests with native ASan and UBSan
         run: |
           # Test native ownership via the safe crate. The sys layout probe spawns
           # a C compiler, which would inherit LD_PRELOAD and report its own leaks.
