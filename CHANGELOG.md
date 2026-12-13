@@ -41,6 +41,13 @@
 
 ### Known limitations
 
+- Concurrent native `vllm_engine_load` calls can crash with a double free in
+  `init_none_hash`. Safe text, embedding and transcription loads take turns;
+  raw callers must serialize their loads and avoid overlapping safe loads.
+- Pre-tokenized input must use IDs from the model's tokenizer. CPU and CUDA
+  reject out-of-range IDs; Vulkan's embedding gather can read out of bounds.
+- Forcing a token with `+inf` works only with greedy sampling. Non-greedy CPU
+  and CUDA sampling produces `NaN` in native softmax and emits token ID 0.
 - Prompts exceeding the effective `max_model_len` can cause a native heap buffer
   overflow with text, pre-tokenized input, or the default context. Callers must
   stay within the context limit; upstream fixed this after v0.0.2.

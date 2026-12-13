@@ -18,6 +18,11 @@
 //! request from that request's callback thread. Prefer the safe `vllm-cpp` crate
 //! unless direct ABI access is required.
 //!
+//! Raw callers must serialize [`vllm_engine_load`] calls across threads.
+//! Concurrent loads can crash in native vllm.cpp v0.0.2 with a double free in
+//! `init_none_hash`. The safe crate serializes its own loads; raw calls do not
+//! acquire that lock.
+//!
 //! # Build and link modes
 //!
 //! The default `bundled` feature compiles and statically links the packaged

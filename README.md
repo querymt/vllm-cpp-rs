@@ -41,6 +41,13 @@ CUDA versus 23 tok/s on CPU. The previously reported CUDA teardown crash did not
 
 ### Known limitations (0.0.2)
 
+- Concurrent native `vllm_engine_load` calls can crash with a double free in `init_none_hash`.
+  The safe crate serializes its loads; raw callers must serialize their own and avoid
+  overlapping safe loads.
+- `complete_tokens` requires IDs from the model's tokenizer. CPU and CUDA reject
+  out-of-range IDs; Vulkan's embedding gather can read out of bounds.
+- Forcing a token with `+inf` works only with greedy sampling. Non-greedy CPU and CUDA
+  sampling produces `NaN` in native softmax and emits token ID 0.
 - Keep text and pre-tokenized prompts within the effective `max_model_len`, including the
   default context. An overlong prompt can cause a native heap buffer overflow in v0.0.2;
   upstream fixed it after v0.0.2. The bindings do not add a prompt-length check.

@@ -1507,6 +1507,10 @@ impl SamplingParams {
     /// Native v0.0.2 supplies empty token history under async scheduling.
     /// The C model parameters do not expose an async-scheduling switch;
     /// processors should not depend on history being available.
+    ///
+    /// Forcing a token with `+inf` works only with greedy sampling in v0.0.2.
+    /// Under non-greedy sampling, the native CPU and CUDA softmax computes
+    /// `+inf - +inf`, producing `NaN`; the sampler then emits token ID 0.
     pub fn with_logits_processor<F>(mut self, processor: F) -> Self
     where
         F: Fn(&[i32], &mut [f32]) + Send + Sync + 'static,

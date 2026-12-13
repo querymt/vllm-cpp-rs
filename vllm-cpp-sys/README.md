@@ -48,6 +48,15 @@ to the loader when running your application.
 
 ## Known limitations (0.0.2)
 
+Raw callers must serialize `vllm_engine_load` calls, including against any
+loads through the safe crate. Concurrent native loads can crash with a double
+free in `init_none_hash`; the safe crate's lock covers only its own calls.
+
+Use IDs from the loaded model's tokenizer with `vllm_complete_tokens`: CPU and
+CUDA reject out-of-range IDs, but Vulkan's embedding gather can read out of
+bounds. Forcing a token with `+inf` works only with greedy sampling; non-greedy
+CPU and CUDA sampling produces `NaN` in native softmax and emits token ID 0.
+
 Keep text and pre-tokenized prompts within the effective `max_model_len`, even
 with the native default context. Overlong prompts can cause a heap buffer
 overflow, fixed upstream after v0.0.2. Native async scheduling passes empty token

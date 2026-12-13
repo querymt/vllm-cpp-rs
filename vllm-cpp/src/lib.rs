@@ -10,6 +10,14 @@
 //!
 //! # Known limitations (0.0.2)
 //!
+//! - Concurrent native `vllm_engine_load` calls can crash with a double free in
+//!   `init_none_hash`. The safe crate serializes its loads. Raw callers must
+//!   serialize their loads and keep them from overlapping safe loads.
+//! - Use only the model's tokenizer IDs with [`Engine::complete_tokens`]. CPU
+//!   and CUDA reject out-of-range IDs; Vulkan's embedding gather can read out
+//!   of bounds. The bindings do not check token IDs.
+//! - Forcing a token with `+inf` works only with greedy sampling. Non-greedy
+//!   CPU and CUDA sampling produces `NaN` in native softmax and emits token ID 0.
 //! - Keep prompts within the effective `max_model_len`. In native v0.0.2 an
 //!   overlong prompt can cause a heap buffer overflow, for both text and
 //!   pre-tokenized input and even when using the default context. Upstream

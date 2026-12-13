@@ -68,6 +68,13 @@ checkpoint instead, filter the test names to match the checkpoint's family.
 
 ## Known limitations (0.0.2)
 
+- Concurrent native `vllm_engine_load` calls can crash with a double free in
+  `init_none_hash`. The safe crate serializes its loads. If mixing safe and raw
+  calls, keep the raw loads from overlapping any other load.
+- `complete_tokens` requires IDs from the model's tokenizer. CPU and CUDA reject
+  out-of-range IDs; Vulkan's embedding gather can read out of bounds.
+- Forcing a token with `+inf` works only with greedy sampling. Non-greedy CPU and
+  CUDA sampling produces `NaN` in native softmax and emits token ID 0.
 - Keep text and pre-tokenized prompts within the effective `max_model_len`, even
   with the default context. An overlong prompt can cause a native heap buffer
   overflow in v0.0.2, fixed upstream after v0.0.2. The bindings do not check length.
