@@ -1,3 +1,5 @@
+//! Compares generated Rust layouts and constants with a C probe.
+
 use std::collections::BTreeMap;
 use std::env;
 use std::fs;
@@ -16,6 +18,10 @@ use vllm_cpp_sys::{
 };
 
 #[test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "keep the ABI layout inventory together"
+)]
 fn generated_bindings_match_c_layout() {
     let probe = LayoutProbe::compile();
     let output = Command::new(&probe.executable)

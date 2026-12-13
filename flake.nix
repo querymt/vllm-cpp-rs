@@ -22,13 +22,17 @@
         };
 
         rustToolchain = pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml;
-        msrvToolchain = pkgs.rust-bin.stable."1.85.0".default.override {
-          extensions = ["clippy" "rustfmt"];
-        };
+        # Select Nix's LLD without putting rust-overlay's empty gcc-ld shim first.
+        lldFlags = "-C linker-features=-lld -C link-arg=-fuse-ld=lld";
+        mkShell = args: pkgs.mkShell (args // pkgs.lib.optionalAttrs (system == "x86_64-linux") {
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS = lldFlags;
+          # rustdoc does not inherit Cargo's target rustflags when linking doctests.
+          RUSTDOCFLAGS = lldFlags;
+        });
       in {
         devShells =
           {
-            default = pkgs.mkShell {
+            default = mkShell {
               packages = [
                 rustToolchain
                 pkgs.cmake
@@ -48,22 +52,6 @@
                 export PS1="(dev:vllm-cpp-rs) $PS1"
               '';
             };
-
-            msrv = pkgs.mkShell {
-              packages = [
-                msrvToolchain
-                pkgs.cmake
-                pkgs.just
-                pkgs.ninja
-                pkgs.pkg-config
-                pkgs.llvmPackages.clang
-                pkgs.llvmPackages.bintools
-              ];
-
-              shellHook = ''
-                export PS1="(msrv:vllm-cpp-rs) $PS1"
-              '';
-            };
           }
           // pkgs.lib.optionalAttrs
           (builtins.elem system [
@@ -74,7 +62,7 @@
               toolkit = cudaPkgs.cudaPackages.cudatoolkit;
               cutlass = cudaPkgs.cudaPackages.cutlass;
             in
-              pkgs.mkShell {
+              mkShell {
                 packages = [
                   rustToolchain
                   pkgs.cmake
@@ -111,7 +99,7 @@
                 pkgs.vulkan-validation-layers
               ];
             in
-              pkgs.mkShell {
+              mkShell {
                 packages = [
                   rustToolchain
                   pkgs.cmake

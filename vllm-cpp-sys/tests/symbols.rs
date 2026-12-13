@@ -1,3 +1,5 @@
+//! Verifies that every ABI symbol links with the expected signature.
+
 use std::collections::BTreeSet;
 #[cfg(feature = "bundled")]
 use std::ffi::CString;
@@ -26,22 +28,18 @@ unsafe extern "C" fn logits_processor(
 
 macro_rules! c_api_inventory {
     ($($name:ident: $signature:ty;)+) => {
-        const C_API_SYMBOL_NAMES: &[&str] = &[$(stringify!($name)),+];
-
         #[test]
         fn every_c_api_symbol_links_with_the_header_signature() {
-            let mut addresses = Vec::new();
-            $(
+            let symbols: [(&str, *const ()); 35] = [$({
                 let function: $signature = ffi::$name;
-                addresses.push(function as *const ());
-            )+
-            assert_eq!(addresses.len(), 35);
-            assert!(addresses.iter().all(|address| !address.is_null()));
-            assert_eq!(C_API_SYMBOL_NAMES.len(), 35);
+                (stringify!($name), function as *const ())
+            }),+];
             assert_eq!(
-                C_API_SYMBOL_NAMES.iter().copied().collect::<BTreeSet<_>>().len(),
-                35
+                symbols.iter().map(|(name, _)| name).collect::<BTreeSet<_>>().len(),
+                symbols.len()
             );
+            // Keep the symbol references live even in optimized test builds.
+            std::hint::black_box(symbols);
         }
     };
 }
@@ -86,7 +84,6 @@ c_api_inventory! {
 
 #[test]
 fn reports_target_identity_and_handles_invalid_model_path() {
-    assert_eq!(ffi::VLLM_ABI_VERSION, 17);
     assert_eq!(unsafe { ffi::vllm_abi_version() }, 17);
 
     let version = unsafe { CStr::from_ptr(ffi::vllm_version()) };
@@ -95,12 +92,12 @@ fn reports_target_identity_and_handles_invalid_model_path() {
     let mut params = unsafe { ffi::vllm_model_params_default() };
     params.model_path = c"/nonexistent/vllm-cpp-rs-sys-model".as_ptr();
     let mut engine = std::ptr::null_mut();
-    let status = unsafe { ffi::vllm_engine_load(&params, &mut engine) };
+    let status = unsafe { ffi::vllm_engine_load(&raw const params, &raw mut engine) };
 
     assert_eq!(status, ffi::vllm_status_VLLM_ERR_MODEL_LOAD);
     assert!(engine.is_null());
     let error = unsafe { CStr::from_ptr(ffi::vllm_last_error()) };
-    assert!(!error.to_bytes().is_empty());
+    assert_ne!(error.to_bytes(), []);
 }
 
 #[cfg(feature = "bundled")]
@@ -114,7 +111,8 @@ fn bundled_server_entry_point_reports_the_server_off_stub() {
         .iter_mut()
         .map(|argument| argument.as_ptr().cast_mut())
         .collect::<Vec<_>>();
-    let status = unsafe { ffi::vllm_server_main(argv.len() as i32, argv.as_mut_ptr()) };
+    let status =
+        unsafe { ffi::vllm_server_main(i32::try_from(argv.len()).unwrap(), argv.as_mut_ptr()) };
     assert_eq!(status, 1);
     let error = unsafe { CStr::from_ptr(ffi::vllm_last_error()) };
     assert_eq!(

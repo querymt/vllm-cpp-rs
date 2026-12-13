@@ -1,69 +1,76 @@
 # Changelog
 
-All notable changes to this project will be documented in this file.
+## [0.0.2] - Unreleased
 
-## Unreleased
+- Track vllm.cpp `v0.0.2` (`7020de9`): ABI 17 and 35 C functions. ABI-10 system libraries are incompatible.
+- Add pre-tokenized completion, transcription, embeddings, video generation and video mux argument construction.
+- Start from native model defaults and expose device selection and KV-cache sizing controls.
+- Use vendored Triton AOT kernels on matching CUDA architectures, with native fallback on other targets.
+- Resolve Hugging Face snapshots at one commit, fetch optional generation and chat files,
+  and download only the shards listed by a Safetensors index.
+- Bundled `mlx` builds stage the runtime so `cargo test` and `cargo run` work without `DYLD_LIBRARY_PATH`; applications [package the runtime themselves](vllm-cpp-sys/README.md#mlx-runtime).
 
-## [0.0.2] - 2026-08-27
+### API changes
 
-This entry describes the release candidate; it does not authorize or attest publication.
+- `EngineBuilder`, `TranscriptionEngineBuilder` and `EmbeddingEngineBuilder` -> shared
+  `ModelParams::default().with_model_path(path)?` and the respective `load_with_params(&params)`.
+  The path-only loaders accept `AsRef<Path>` instead of `Into<PathBuf>`.
+- Model and sampling builder setters -> `with_*` methods. Paths and C strings are checked by
+  fallible setters; native numeric fields use signed widths and native defaults/sentinels.
+  Sampling `unbounded()` -> `with_max_tokens(0)`; seed set/clear -> `with_seed(Some(seed)/None)`;
+  `stop_all` -> repeated `with_stop`; `logits_processor` -> `with_logits_processor`.
+  `SamplingParams` no longer implements `PartialEq`; omit the processor to clear it.
+- `TranscriptionEngine::transcribe(input)` -> `transcribe(&TranscriptionParams)`, populated
+  with `with_input` from a WAV path or PCM samples.
+- `VideoEngineBuilder` -> `VideoModelParams` and `VideoEngine::load(&params)`;
+  `VideoGenerationParams` -> `VideoParams` with native defaults and `with_*` setters.
+  Generation validates natively. `VideoResult` getters -> public fields;
+  `VideoMuxParams::new` -> default plus `with_frame_pattern` and `with_output_path`;
+  `VideoMuxArgv` -> `Vec<OsString>`.
+- Always-on Hub API -> feature `hf`, on by default alongside `bundled`. `serde` enables
+  typed `Engine::chat` and `Error::Json`; raw `chat_json` is always available.
+- `Error::RequestCallbackThread` now also covers blocking same-engine re-entry from a
+  logits processor. Panics are contained at the C callback boundary.
 
-### Changed
-
-- Pinned bundled native vllm.cpp to tag `v0.0.2`, commit `7020de93652ca920424a10ac5255b34810dd2f24`, moving the stable C contract from ABI 10 with 19 functions to ABI 17 with 35 functions; system libraries must match the new ABI, layouts, signatures, and exports.
-- Model construction now obtains native defaults and overlays only explicit Rust settings, preserving helper defaults including `block_size=32`, `max_num_seqs=32`, and `gpu_memory_utilization=0.92`.
-- Hardened deterministic backend configuration, binding/export/package checks, package curation, and multi-architecture Triton packaging: all six vendored AOT trees are embedded, exact-SM dispatched, and paired with portable fallback on other accepted targets.
-- Removed arbitrary package size and file-count caps for both crates. File counts, compressed sizes, regular-file payload sums, and SHA-256 hashes remain diagnostics, not release limits; archive inventories must match Cargo's package lists, and content, provenance, extracted-build, and downstream compatibility checks remain required.
-- Contained the entire Rust logits-processor trampoline lifetime, including final capture destruction after concurrent registration teardown, while preserving callback panic reporting and panic-payload disposal.
-- Pinned online GGUF and Safetensors metadata and body retrieval to a validated immutable commit; explicit full-SHA requests reject different metadata or offline snapshots. Validate downloads before explicitly updating requested refs, and repair hf-hub's implicit pinned-SHA ref writes on rejection without rolling back mutable aliases. Offline resolution still requires a cache ref; mutable `main` remains the default requested revision.
-- Native C API fixture failures now retain the default scheduler's failing status; an alternate scheduler run cannot make the gate pass. Callback counts are not token counts, so the upstream callback-count assertion alone does not establish token loss.
-- Optional ASan/UBSan and native-only TSan recipes select exact package/target test executables from Cargo JSON, reject empty suites, and require each exact TSan filter to pass one named test. Removed the stale release number from the CUDA/Vulkan conflict diagnostic.
-- Simplified duplicated packaging policy and release documentation, and replaced the video downloader/mux application with a minimal local-checkpoint PPM/WAV example. Narrowed the committed WAV fixture reader, repeated link-mode tests, native-gate status plumbing, and redundant build/sampling checks. Bundled builds now watch the complete native include directory. Public library APIs and centralized native-buffer safety checks are unchanged.
-
-### Added
-
-- `Device::{Auto, Cpu, Cuda}` selection and KV-memory controls with native precedence `num_blocks > kv_cache_memory_bytes > gpu_memory_utilization` and profile/fallback sizing.
-- Pre-tokenized `Engine::complete_tokens` with owned token output, optional copied completion metadata, and explicit truncation reporting.
-- Thread-local, exclusive `TranscriptionEngine` and `EmbeddingEngine` owners with borrowed inputs and Rust-owned transcription and row-major embedding results.
-- Separate `VideoEngine` checkpoint-set ownership, blocking generation parameters/results, and standalone `VideoMuxParams`/`VideoMuxArgv` composition that never executes ffmpeg.
-- Model-free acceptance gates for docs, tests, ABI/layout/signature/exports, native fixtures, sanitizers, link modes, packages, downstream consumers, publish dry-run, and exact MSRV. Focused Rust regressions cover callback destruction and loopback Hub branch movement/cache identity. Native-gate status, exact artifact selection, nonzero test counts and named filters, and regular-file payload accounting remain enforced by the gate implementations. These gate definitions are not evidence of an exact-candidate pass.
-
-### Compatibility
-
-- Both Rust crates are lockstep version `0.0.2`; `vllm-cpp` depends on exactly `vllm-cpp-sys =0.0.2`.
-- ABI-10 system libraries are incompatible. ABI 17 has no task query, so task-specific owners cannot introspect a checkpoint at load time and native wrong-task `InvalidArgument` errors remain authoritative.
+- Asynchronous terminal `Stop` -> `Completed`, matching blocking streams.
+- `TokenCompletion::truncated: bool` -> `Option<bool>`; native cannot report the
+  total count when `include_completion` is false.
+- Embedding and video engines -> `Send + Sync`, with shared `embed`/`generate`;
+  transcription -> `Send` but not `Sync`.
+- Parameter wrappers now expose getters. Hub errors convert into `Error` with
+  the original `HuggingFaceError` as the source.
 
 ### Known limitations
 
-- Native Linux x86_64 CPU is the supported runtime family. The native `vllm_server_main` entry point remains raw-only; the safe crate exposes no tokenizer, task query, raw handle, HTTP-server wrapper, ffmpeg execution, or general process execution.
-- Video generation writes filesystem artifacts and may leave partial output. No successful Rust MiniMax-H3 generation fixture is claimed for this candidate.
-- Exact-candidate prepared-Qwen inference/sanitizers, native-only TSan, Miri, Linux ARM64, Apple ARM64, Vulkan, CUDA/CUTLASS/Triton, Metal/MLX, and accelerator runtime lanes were not run.
+- Concurrent native `vllm_engine_load` calls can crash with a double free in
+  `init_none_hash`. Safe text, embedding and transcription loads take turns;
+  raw callers must serialize their loads and avoid overlapping safe loads.
+- Pre-tokenized input must use IDs from the model's tokenizer. CPU and CUDA
+  reject out-of-range IDs; Vulkan's embedding gather can read out of bounds.
+- Forcing a token with `+inf` works only with greedy sampling. Non-greedy CPU
+  and CUDA sampling produces `NaN` in native softmax and emits token ID 0.
+- Prompts exceeding the effective `max_model_len` can cause a native heap buffer
+  overflow with text, pre-tokenized input, or the default context. Callers must
+  stay within the context limit; upstream fixed this after v0.0.2.
+- Async scheduling supplies empty token history to logits processors. The C model
+  parameters have no async-scheduling switch.
+- Native parameter `Default` panics on ABI mismatch; path-only loaders return an error first.
+- Vulkan embeddings fail with `ids points outside every Vulkan allocation`.
+- `cuda-cutlass` can change one request's output when batched versus serial. Native CUDA BF16
+  cuBLASLt matmul tests miss tolerance and greedy output can differ from CPU.
+- The previously reported CUDA teardown crash did not reproduce on the RTX 3090.
+- Metal verified with Qwen3-0.6B on an Apple M2 Pro: `Auto` reached about 92
+  tok/s versus 11 on two CPU threads, including prefill, with identical measured
+  text. Across both checks, 13 of 14 four-request Metal batches matched serial
+  results; one differed in later tokens but remained coherent. Native Metal
+  only supports OPT and Qwen3; `Auto` silently falls back to CPU for other models
+  (including Gemma 3). Neither the C API nor `Device` can require Metal.
+- Native MLX corrupts repeat and concurrent outputs with status 0, including
+  through the C API. `VT_OP_PROVIDER_DISABLE=mlx` avoids the corruption by using
+  native Metal. `VT_METAL_SYNC_DISPATCH=1` is a slow diagnostic that avoided the
+  corruption in these tests, not a fix. MLX is not ready for use.
 
 ## [0.0.1] - 2026-08-22
 
-### Added
-
-- Checked-in raw Rust declarations for the 19-symbol stable vllm.cpp C API at ABI version 10, with header, symbol, layout, and runtime conformance checks.
-- A safe API for model loading, blocking completion and streaming, raw-JSON and optional serde chat, structured output, owned sampling parameters, panic-contained custom logits processors with request-scoped callback state, native version diagnostics, and concurrent request submission, cancellation, waiting, and diagnostics.
-- An always-available synchronous `hf-hub` resolver for standalone GGUF files and runtime-complete sparse Safetensors snapshots, defaulting to the Hub's mutable `main` revision with an explicit branch/tag/commit override, explicit/`HF_TOKEN`/cached authentication precedence, cache/progress/offline controls, and no async runtime.
-- Consistent local, Hugging Face GGUF, and Hugging Face Safetensors model-source arguments across every runnable example, with cache reuse and optional revisions; plus a weather extraction example and model-backed test using JSON-Schema structured output.
-- A Clap-based interactive `chat` example with prompt/file startup input, retained system/user/assistant history, supported sampling controls, default streaming or blocking output, and shared local/Hugging Face resolution.
-- RAII ownership for native engines, requests, completions, and strings, including callback panic containment and callback-thread-safe deferred request cleanup.
-- Linux x86_64 CPU builds for bundled and system libraries with static or dynamic linking.
-- Experimental bundled Linux x86_64/aarch64 build integration for CUDA, external CUTLASS, Triton AOT, and Vulkan.
-- Bundled Apple ARM64 CPU and Metal build/link integration, plus optional external MLX integration with deterministic target/root/file validation and no packaged MLX payload or rpath.
-- Manual hosted exact Rust 1.85.0, Linux ARM64 CPU, Apple ARM64 CPU/Metal compile-link, and Mesa llvmpipe Vulkan lanes.
-
-### Compatibility
-
-- The bundled native source is pinned to vllm.cpp commit `34aedfbe8ed9779697905541a62e2160ccfd9c05` and the Rust declarations require its C ABI version 10.
-- The Rust crates are versioned together. `vllm-cpp` depends on exactly the matching `vllm-cpp-sys` version.
-
-### Known limitations
-
-- The priority scheduler is selectable, and raw and serde chat request JSON can carry a `priority` field that the native OpenAI-compatible path parses and submits. Direct completion, completion streaming, and `Request` submissions currently default to priority zero and tie by arrival; caller-selected priorities for those direct APIs remain deferred until a future C ABI/API change.
-
-- The supported runtime tier is native Linux x86_64 CPU. Accelerator features are experimental build/configuration surfaces, not runtime-support claims.
-- Known native blockers include a CUDA teardown SIGSEGV after otherwise successful tests, a CUDA bf16 numerical tolerance failure, CUTLASS concurrent-output differences, incomplete Vulkan attention/model runtime, and external MLX deployment plus unvalidated release-lane model/runtime behavior.
-- The hosted Metal lane checks compile/link only, the software Vulkan lane checks backend/ops only, and accelerator builds do not establish runtime correctness.
-- Dynamic builds require callers to deploy `libvllm.so` or `libvllm.dylib` and its runtime dependencies through a loader-visible path. System static builds must also provide the matching private BLAKE3 archive.
+- Initial release: vllm.cpp ABI 10 bindings, safe text completion, streaming, chat and concurrent requests,
+  plus Hugging Face model loading. Bundled and system linking support static and shared libraries.
