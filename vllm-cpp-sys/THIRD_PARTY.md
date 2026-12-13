@@ -6,6 +6,8 @@
 |---|---|---|---|
 | vllm.cpp | `vllm.cpp/**` | vllm.cpp `v0.0.2`, commit `7020de93652ca920424a10ac5255b34810dd2f24` | `vllm.cpp/LICENSE`, `vllm.cpp/NOTICE` |
 | vLLM and xgrammar ports | vllm.cpp C++ implementation | vLLM and xgrammar, as attributed in the source | `vllm.cpp/LICENSE`, `vllm.cpp/NOTICE` |
+| llama.cpp / ggml ports | `vllm.cpp/src/vt/cpu/cpu_{threadpool,ops,quant_*,matmul_elem*}.*`, `vllm.cpp/src/vt/dtype.cpp`, `vllm.cpp/include/vt/{ops,quant,dtype}.h`, `vllm.cpp/src/vt/cuda/cuda_quant_{dot.cu,iq_tables.cuh}`, `vllm.cpp/src/vt/metal/metal_{backend,context,buffers,msl}.*`, `vllm.cpp/src/vt/vulkan/vulkan_{backend,context,buffers,loader}.*`, `vllm.cpp/{include,src}/vllm/model_executor/model_loader/gguf_{dequant,keep_quant}.*` | llama.cpp `237ad9b96`, as attributed in the source | [`licenses/GGML-MIT.txt`](licenses/GGML-MIT.txt) |
+| NVIDIA CUTLASS ports | `vllm.cpp/include/vt/cuda/tile/{cp_async,tma_pipeline}.cuh` | CUTLASS C++ / CuTe ports as attributed in the headers | [`licenses/CUTLASS-BSD-3-CLAUSE.txt`](licenses/CUTLASS-BSD-3-CLAUSE.txt) |
 | BLAKE3 C reference | `vllm.cpp/third_party/blake3/**` | BLAKE3 1.5.5, commit `81f772a` | `vllm.cpp/third_party/blake3/LICENSE_A2`, `vllm.cpp/third_party/blake3/LICENSE_CC0` |
 | google/minja | `vllm.cpp/third_party/minja/**` | minja commit `021c229` | `vllm.cpp/third_party/minja/LICENSE` |
 | Vulkan-Headers | `vllm.cpp/third_party/vulkan/**` | Vulkan SDK 1.4.328.1, generated Khronos headers | Apache-2.0 text in `vllm.cpp/LICENSE`; notices in the headers |

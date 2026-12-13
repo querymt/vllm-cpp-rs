@@ -1,3 +1,5 @@
+//! Builds the pinned native library or links an installed ABI-compatible library.
+
 use std::env;
 use std::ffi::OsString;
 use std::fs;
@@ -112,7 +114,6 @@ fn build_bundled(out: &Path) {
         "VLLM_CPP_SERVER",
         "VLLM_CPP_HIP",
         "VLLM_CPP_TENSTORRENT",
-        "VLLM_CPP_LITERAL_STATIC",
         "VLLM_CPP_BENCH_PROFILE_CONTROL",
     ] {
         cmake.define(name, "OFF");
@@ -148,13 +149,17 @@ fn build_bundled(out: &Path) {
     cmake.define("VLLM_CPP_SANITIZE", &sanitizer);
     cmake.build();
 
+    let cache = out.join("build/CMakeCache.txt");
+    if MLX {
+        track_mlx(&cache);
+    }
     link_search(&lib_dir);
     if SHARED {
         println!("cargo:rustc-link-lib=dylib=vllm");
     } else {
         link_static("vllm", "blake3_vendored");
-        if CUDA || MLX {
-            link_accelerator_dependencies(&out.join("build/CMakeCache.txt"));
+        if CUDA {
+            link_cuda_dependencies(&cache);
         }
     }
     for name in sanitizer.to_string_lossy().split(',') {
@@ -208,39 +213,45 @@ fn configure_cuda(cmake: &mut cmake::Config, out: &Path) {
         .define("VLLM_CPP_NCCL", "OFF")
         .define("VLLM_CPP_MARLIN", "ON")
         .define("VLLM_CPP_FLASH_ATTN", "ON")
-        .define("VLLM_CPP_TRITON_REGEN", "OFF")
-        .define("VLLM_CPP_TRITON_VENDORED_ARCH", "")
-        .define("VLLM_CPP_TRITON_TARGET", "");
+        .define("VLLM_CPP_TRITON_REGEN", "OFF");
 }
 
-fn link_accelerator_dependencies(cache: &Path) {
+fn track_mlx(cache: &Path) {
+    watch(cmake_cache_path(cache, "MLX_ROOT").join("include"));
+    let library = cmake_cache_path(cache, "MLX_LIBRARY");
+    watch(&library);
+    if !SHARED {
+        link_shared(&library, "mlx");
+    }
+}
+
+fn cmake_cache_path(cache: &Path, key: &str) -> PathBuf {
     let contents = fs::read_to_string(cache)
         .unwrap_or_else(|err| panic!("could not read {}: {err}", cache.display()));
-    let link = |key: &str, name: &str| {
-        let library = contents
-            .lines()
-            .filter_map(|line| line.split_once('='))
-            .find_map(|(entry, path)| (entry.split_once(':')?.0 == key).then(|| Path::new(path)))
-            .filter(|path| path.is_absolute() && path.is_file())
-            .unwrap_or_else(|| {
-                panic!(
-                    "CMake did not resolve {key} to a library in {}",
-                    cache.display()
-                )
-            });
-        watch(library);
-        link_search(library.parent().unwrap());
-        println!("cargo:rustc-link-lib=dylib={name}");
+    contents
+        .lines()
+        .filter_map(|line| line.split_once('='))
+        .find_map(|(entry, path)| (entry.split_once(':')?.0 == key).then(|| Path::new(path)))
+        .filter(|path| path.is_absolute() && path.exists())
+        .unwrap_or_else(|| panic!("CMake did not resolve {key} in {}", cache.display()))
+        .to_path_buf()
+}
+
+fn link_shared(library: &Path, name: &str) {
+    link_search(library.parent().unwrap());
+    println!("cargo:rustc-link-lib=dylib={name}");
+}
+
+fn link_cuda_dependencies(cache: &Path) {
+    let link = |key, name| {
+        let library = cmake_cache_path(cache, key);
+        watch(&library);
+        link_shared(&library, name);
     };
-    if CUDA {
-        link("CUDA_CUDART", "cudart");
-        link("CUDA_cublasLt_LIBRARY", "cublasLt");
-        if TRITON {
-            link("CUDA_cuda_driver_LIBRARY", "cuda");
-        }
-    }
-    if MLX {
-        link("MLX_LIBRARY", "mlx");
+    link("CUDA_CUDART", "cudart");
+    link("CUDA_cublasLt_LIBRARY", "cublasLt");
+    if TRITON {
+        link("CUDA_cuda_driver_LIBRARY", "cuda");
     }
 }
 
@@ -294,6 +305,15 @@ fn link_system(out: &Path, macos: bool) {
             (&blake3, "vllm_cpp_sys_blake3"),
         ] {
             let dst = out.join(format!("lib{name}.a"));
+            // fs::copy preserves permissions; the previous copy may be read-only.
+            if let Err(error) = fs::remove_file(&dst) {
+                assert_eq!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound,
+                    "could not remove {}: {error}",
+                    dst.display()
+                );
+            }
             fs::copy(src, &dst).unwrap_or_else(|err| {
                 panic!(
                     "could not copy {} to {}: {err}",
