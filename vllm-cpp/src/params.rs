@@ -936,6 +936,7 @@ impl LogitsProcessorRegistration {
     fn new(callback: Arc<LogitsProcessor>, engine: usize) -> Result<Self, Error> {
         crate::request::start_reaper()?;
         // Never reuse an ID: a stale native invocation must not hit a new request.
+        #[allow(deprecated, reason = "try_update is newer than the MSRV")]
         let id = NEXT_PROCESSOR_ID
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
             .map_err(|_| invalid_configuration("processor IDs exhausted"))?;
