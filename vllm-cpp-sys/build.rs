@@ -132,14 +132,6 @@ fn build_bundled(out: &Path) {
     }
     if MLX {
         let root = build_env("MLX_ROOT").map(absolute_path);
-        if let Some(root) = &root {
-            // CMake checks the library and headers, but not the runtime shader library.
-            assert!(
-                root.join("lib/mlx.metallib").is_file() || root.join("mlx.metallib").is_file(),
-                "MLX_ROOT={} must provide mlx.metallib",
-                root.display()
-            );
-        }
         // Re-run find_library when MLX_ROOT changes instead of reusing the old path.
         cmake
             .configure_arg("-UMLX_LIBRARY")
@@ -151,7 +143,7 @@ fn build_bundled(out: &Path) {
 
     let cache = out.join("build/CMakeCache.txt");
     if MLX {
-        track_mlx(&cache);
+        stage_mlx(&cache, &out.join("mlx-runtime"));
     }
     link_search(&lib_dir);
     if SHARED {
@@ -216,13 +208,54 @@ fn configure_cuda(cmake: &mut cmake::Config, out: &Path) {
         .define("VLLM_CPP_TRITON_REGEN", "OFF");
 }
 
-fn track_mlx(cache: &Path) {
-    watch(cmake_cache_path(cache, "MLX_ROOT").join("include"));
+fn stage_mlx(cache: &Path, runtime: &Path) {
+    let root = cmake_cache_path(cache, "MLX_ROOT");
+    watch(root.join("include"));
     let library = cmake_cache_path(cache, "MLX_LIBRARY");
+    let lib_dir = library.parent().unwrap();
+    watch(lib_dir);
     watch(&library);
-    if !SHARED {
-        link_shared(&library, "mlx");
+
+    // Keep only this SDK's runtime files when switching MLX_ROOT.
+    if let Err(error) = fs::remove_dir_all(runtime) {
+        assert_eq!(
+            error.kind(),
+            std::io::ErrorKind::NotFound,
+            "could not clear {}: {error}",
+            runtime.display()
+        );
     }
+    fs::create_dir(runtime)
+        .unwrap_or_else(|error| panic!("could not create {}: {error}", runtime.display()));
+    for entry in fs::read_dir(lib_dir)
+        .unwrap_or_else(|error| panic!("could not read {}: {error}", lib_dir.display()))
+    {
+        let source = entry
+            .expect("could not read MLX library directory entry")
+            .path();
+        if source.extension().is_some_and(|ext| ext == "dylib") && source.is_file() {
+            copy_mlx_file(&source, runtime);
+        }
+    }
+    let shaders = lib_dir.join("mlx.metallib");
+    if shaders.is_file() {
+        copy_mlx_file(&shaders, runtime);
+    } else {
+        copy_mlx_file(&root.join("mlx.metallib"), runtime);
+    }
+
+    // Cargo adds link-search paths under OUT_DIR to the test/run dyld fallback
+    // path. Preserve the SDK's install names so deployed apps can use an rpath.
+    link_search(runtime);
+    if !SHARED {
+        println!("cargo:rustc-link-lib=dylib=mlx");
+    }
+}
+
+fn copy_mlx_file(source: &Path, runtime: &Path) {
+    watch(source);
+    fs::copy(source, runtime.join(source.file_name().unwrap()))
+        .unwrap_or_else(|error| panic!("could not stage {}: {error}", source.display()));
 }
 
 fn cmake_cache_path(cache: &Path, key: &str) -> PathBuf {
