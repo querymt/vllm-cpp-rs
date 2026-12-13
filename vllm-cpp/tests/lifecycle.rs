@@ -130,7 +130,7 @@ fn cancelling_in_the_first_nonterminal_callback_is_not_completion() {
     publish.send(request).unwrap();
     let (first, was_done, cancelled, mut request) = result.recv().unwrap();
     assert!(!first.finished);
-    assert!(!first.delta.is_empty());
+    assert_ne!(first.delta, "");
     assert!(!was_done);
     cancelled.unwrap();
     assert_eq!(request.wait().unwrap(), RequestOutcome::Cancelled);

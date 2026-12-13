@@ -97,7 +97,7 @@ fn reports_target_identity_and_handles_invalid_model_path() {
     assert_eq!(status, ffi::vllm_status_VLLM_ERR_MODEL_LOAD);
     assert!(engine.is_null());
     let error = unsafe { CStr::from_ptr(ffi::vllm_last_error()) };
-    assert!(!error.to_bytes().is_empty());
+    assert_ne!(error.to_bytes(), []);
 }
 
 #[cfg(feature = "bundled")]
