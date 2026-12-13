@@ -1,5 +1,3 @@
-export CMAKE_GENERATOR := env_var_or_default("CMAKE_GENERATOR", "Ninja")
-
 [private]
 default:
     @just --list
