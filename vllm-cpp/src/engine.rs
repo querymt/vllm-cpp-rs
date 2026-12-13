@@ -5,7 +5,7 @@ use std::os::raw::c_char;
 use std::path::{Path, PathBuf};
 use std::ptr::{self, NonNull};
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use vllm_cpp_sys as ffi;
 
@@ -190,12 +190,22 @@ pub struct VideoResult {
     pub mux_argv: Vec<OsString>,
 }
 
+// Native vllm.cpp v0.0.2 can crash with a double free in init_none_hash
+// when two engines load at once. Make all safe vllm_engine_load calls take turns.
+static ENGINE_LOAD: Mutex<()> = Mutex::new(());
+
 impl<Task> OwnedEngine<Task> {
     fn load(params: &ModelParams) -> Result<Self, Error> {
         let mut output = ptr::null_mut();
-        // SAFETY: ABI checked, params owns all input strings for this call
-        // and output is writable. Native publishes ownership only on success.
-        status_result(unsafe { ffi::vllm_engine_load(&raw const params.raw, &raw mut output) })?;
+        let status = {
+            let _guard = ENGINE_LOAD
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            // SAFETY: ABI checked, params owns all input strings for this call
+            // and output is writable. Native publishes ownership only on success.
+            unsafe { ffi::vllm_engine_load(&raw const params.raw, &raw mut output) }
+        };
+        status_result(status)?;
         let raw =
             NonNull::new(output).ok_or_else(|| invalid_native_output("engine", "null handle"))?;
         Ok(Self {
@@ -229,6 +239,9 @@ unsafe impl Sync for OwnedEngine<EmbeddingTask> {}
 impl Engine {
     /// Loads a local model using native defaults.
     ///
+    /// Safe engine loads take turns: concurrent native loads can crash in
+    /// vllm.cpp v0.0.2 with a double free in `init_none_hash`.
+    ///
     /// # Errors
     /// Returns an error for an ABI mismatch, invalid path, or failed load.
     pub fn load(path: impl AsRef<Path>) -> Result<Self, Error> {
@@ -237,6 +250,9 @@ impl Engine {
     }
 
     /// Loads a checkpoint with the specified native model parameters.
+    ///
+    /// Like [`Self::load`], this serializes native loads to avoid the
+    /// v0.0.2 `init_none_hash` double free.
     ///
     /// # Errors
     /// Returns an error if the checkpoint cannot be loaded.
@@ -250,6 +266,9 @@ impl Engine {
 impl TranscriptionEngine {
     /// Loads a local model using native defaults.
     ///
+    /// Safe engine loads take turns: concurrent native loads can crash in
+    /// vllm.cpp v0.0.2 with a double free in `init_none_hash`.
+    ///
     /// # Errors
     /// Returns an error for an ABI mismatch, invalid path, or failed load.
     pub fn load(path: impl AsRef<Path>) -> Result<Self, Error> {
@@ -258,6 +277,9 @@ impl TranscriptionEngine {
     }
 
     /// Loads a checkpoint with the specified native model parameters.
+    ///
+    /// Like [`Self::load`], this serializes native loads to avoid the
+    /// v0.0.2 `init_none_hash` double free.
     ///
     /// # Errors
     /// Returns an error if the checkpoint cannot be loaded.
@@ -269,6 +291,9 @@ impl TranscriptionEngine {
 impl EmbeddingEngine {
     /// Loads a local model using native defaults.
     ///
+    /// Safe engine loads take turns: concurrent native loads can crash in
+    /// vllm.cpp v0.0.2 with a double free in `init_none_hash`.
+    ///
     /// # Errors
     /// Returns an error for an ABI mismatch, invalid path, or failed load.
     pub fn load(path: impl AsRef<Path>) -> Result<Self, Error> {
@@ -277,6 +302,9 @@ impl EmbeddingEngine {
     }
 
     /// Loads a checkpoint with the specified native model parameters.
+    ///
+    /// Like [`Self::load`], this serializes native loads to avoid the
+    /// v0.0.2 `init_none_hash` double free.
     ///
     /// # Errors
     /// Returns an error if the checkpoint cannot be loaded.
@@ -315,6 +343,10 @@ impl Engine {
     /// `prompt_tokens` is borrowed only for this call. `max_output_tokens` limits
     /// how many generated IDs are reported; it does not limit generation. Set
     /// `include_completion` to request text and exact truncation metadata.
+    ///
+    /// Use only IDs from this model's tokenizer. CPU and CUDA reject
+    /// out-of-range IDs with an error, but the native v0.0.2 Vulkan embedding
+    /// gather can read out of bounds. The bindings do not check token IDs.
     ///
     /// # Errors
     /// Returns an error if the buffer size is unrepresentable or generation fails.

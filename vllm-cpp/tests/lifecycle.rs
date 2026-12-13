@@ -4,8 +4,9 @@
 mod tiny_model;
 
 use serde_json::Value;
+use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{mpsc, Barrier, Mutex, MutexGuard};
+use std::sync::{mpsc, Barrier, Mutex};
 use std::thread;
 use tiny_model::TinyModel;
 use vllm_cpp::{
@@ -16,7 +17,6 @@ use vllm_cpp::{
 struct Fixture {
     engine: Engine,
     _model: TinyModel,
-    _guard: MutexGuard<'static, ()>,
 }
 
 impl std::ops::Deref for Fixture {
@@ -28,15 +28,18 @@ impl std::ops::Deref for Fixture {
 }
 
 fn engine() -> Fixture {
-    // Test concurrent requests on one engine, not concurrent native lifetimes.
-    static SERIAL: Mutex<()> = Mutex::new(());
-    let guard = SERIAL
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let model = TinyModel::new().unwrap();
-    let engine = Engine::load_with_params(
+    let engine = load_engine(model.path());
+    Fixture {
+        engine,
+        _model: model,
+    }
+}
+
+fn load_engine(path: &Path) -> Engine {
+    Engine::load_with_params(
         &ModelParams::default()
-            .with_model_path(model.path())
+            .with_model_path(path)
             .unwrap()
             .with_device(Device::Cpu)
             .with_num_blocks(16)
@@ -44,12 +47,7 @@ fn engine() -> Fixture {
             .with_max_num_seqs(4)
             .with_max_num_batched_tokens(128),
     )
-    .unwrap();
-    Fixture {
-        engine,
-        _model: model,
-        _guard: guard,
-    }
+    .unwrap()
 }
 
 fn greedy(tokens: i32) -> SamplingParams {
@@ -66,6 +64,26 @@ impl Drop for DropProbe {
     fn drop(&mut self) {
         let _ = self.0.send(thread::current().id());
     }
+}
+
+#[test]
+fn loads_eight_engines_concurrently() {
+    const WORKERS: usize = 8;
+    let model = TinyModel::new().unwrap();
+    let path = model.path();
+    let start = Barrier::new(WORKERS);
+    thread::scope(|scope| {
+        let workers: [_; WORKERS] = std::array::from_fn(|_| {
+            let start = &start;
+            scope.spawn(move || {
+                start.wait();
+                assert_usable(&load_engine(path));
+            })
+        });
+        for worker in workers {
+            worker.join().unwrap();
+        }
+    });
 }
 
 #[test]
@@ -382,7 +400,7 @@ fn outstanding_request_keeps_the_engine_alive() {
         })
         .unwrap();
     live.recv().unwrap();
-    drop(engine.engine); // Keep the fixture files and test lock, not the Engine.
+    drop(engine.engine); // Keep the fixture files, not the Engine.
     drop(release);
     assert_eq!(request.wait().unwrap(), RequestOutcome::Completed);
     drop(request);
