@@ -8,6 +8,7 @@
 - Use vendored Triton AOT kernels on matching CUDA architectures, with native fallback on other targets.
 - Resolve Hugging Face snapshots at one commit, fetch optional generation and chat files,
   and download only the shards listed by a Safetensors index.
+- Bundled `mlx` builds stage the runtime so `cargo test` and `cargo run` work without `DYLD_LIBRARY_PATH`; applications [package the runtime themselves](vllm-cpp-sys/README.md#mlx-runtime).
 
 ### API changes
 
@@ -60,13 +61,14 @@
 - The previously reported CUDA teardown crash did not reproduce on the RTX 3090.
 - Metal verified with Qwen3-0.6B on an Apple M2 Pro: `Auto` reached about 92
   tok/s versus 11 on two CPU threads, including prefill, with identical measured
-  text and four concurrent requests matching serial runs. Native Metal only
-  supports OPT and Qwen3; `Auto` silently falls back to CPU for other models
+  text. Across both checks, 13 of 14 four-request Metal batches matched serial
+  results; one differed in later tokens but remained coherent. Native Metal
+  only supports OPT and Qwen3; `Auto` silently falls back to CPU for other models
   (including Gemma 3). Neither the C API nor `Device` can require Metal.
 - Native MLX corrupts repeat and concurrent outputs with status 0, including
-  through the C API. `VT_OP_PROVIDER_DISABLE=mlx` falls back to stable native
-  Metal; `VT_METAL_SYNC_DISPATCH=1` also avoids corruption but is very slow.
-  The bundled loader fix does not make the MLX provider ready for use.
+  through the C API. `VT_OP_PROVIDER_DISABLE=mlx` avoids the corruption by using
+  native Metal. `VT_METAL_SYNC_DISPATCH=1` is a slow diagnostic that avoided the
+  corruption in these tests, not a fix. MLX is not ready for use.
 
 ## [0.0.1] - 2026-08-22
 

@@ -58,14 +58,16 @@ CUDA versus 23 tok/s on CPU. The previously reported CUDA teardown crash did not
 - Native CUDA BF16 cuBLASLt matmul tests miss their tolerance; greedy text can differ across
   backends (CPU: `... capital of France`, CUDA: `... capital of Italy`).
 - On an Apple M2 Pro, `Auto` ran Qwen3-0.6B on Metal at about 92 tok/s versus 11
-  on two CPU threads, including prefill. The measured text matched, and four
-  concurrent requests matched their serial results. Native v0.0.2 Metal supports
-  only OPT and Qwen3; `Auto` silently falls back to CPU for other architectures,
-  including Gemma 3. Neither the C API nor `Device` can require Metal.
+  on two CPU threads, including prefill, with matching measured text. Across
+  both checks, 13 of 14 four-request Metal batches matched their serial results;
+  one differed in later tokens but remained coherent. Native v0.0.2 Metal
+  supports only OPT and Qwen3; `Auto` silently falls back to CPU for other
+  architectures, including Gemma 3. Neither the C API nor `Device` can require Metal.
 - Native v0.0.2 MLX can return corrupted text with status 0 from the second request
   on an engine and in concurrent batches; this reproduces in the C API. MLX is
-  not ready for use. `VT_OP_PROVIDER_DISABLE=mlx` uses stable native Metal instead;
-  `VT_METAL_SYNC_DISPATCH=1` also avoids the corruption but is very slow.
+  not ready for use. `VT_OP_PROVIDER_DISABLE=mlx` avoids the corruption by using
+  native Metal. `VT_METAL_SYNC_DISPATCH=1` is a slow diagnostic that avoided the
+  corruption in these tests, not a fix.
 
 ## Linking
 

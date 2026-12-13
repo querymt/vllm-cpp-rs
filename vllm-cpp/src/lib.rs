@@ -31,13 +31,15 @@
 //!   return an error before constructing defaults. Compare [`abi_version`] and
 //!   [`expected_abi_version`] before creating parameters for a system library.
 //! - Native Metal ran Qwen3-0.6B on an M2 Pro at about 92 tok/s versus 11 on
-//!   two CPU threads, including prefill. Measured text matched and four
-//!   concurrent requests matched serial results. Only OPT and Qwen3 use Metal
-//!   in v0.0.2; [`Device::Auto`] silently falls back to CPU for other models
+//!   two CPU threads, including prefill, with matching measured text. Across
+//!   both checks, 13 of 14 four-request Metal batches matched serial results;
+//!   one differed in later tokens but remained coherent. Only OPT and Qwen3 use
+//!   Metal in v0.0.2; [`Device::Auto`] silently falls back to CPU for other models
 //!   (including Gemma 3). Neither the C API nor [`Device`] can require Metal.
 //! - Native MLX is not ready for use: repeat and concurrent requests can return
-//!   corrupted text with status 0. `VT_OP_PROVIDER_DISABLE=mlx` uses stable
-//!   native Metal. `VT_METAL_SYNC_DISPATCH=1` also avoids corruption but is slow.
+//!   corrupted text with status 0. `VT_OP_PROVIDER_DISABLE=mlx` avoids the
+//!   corruption by using native Metal. `VT_METAL_SYNC_DISPATCH=1` is a slow
+//!   diagnostic that avoided the corruption in these tests, not a fix.
 //!
 //! # `mlx` feature
 //!

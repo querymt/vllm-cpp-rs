@@ -19,7 +19,7 @@ packages include the native sources.
 | `triton-aot` | CUDA with vendored Triton kernels | Enables `cuda`; no Python or Triton needed to build |
 | `vulkan` | Vulkan | Linux; headers and SPIR-V are included; a Vulkan loader and driver are needed at runtime |
 | `metal` | Metal | macOS arm64 and the Xcode Command Line Tools |
-| `mlx` | Metal with MLX | Enables `metal`; set `MLX_ROOT` to a compatible MLX SDK. See [runtime setup](#mlx-runtime) and the known correctness limitation below. |
+| `mlx` | Metal with MLX | Enables `metal`; set `MLX_ROOT` to the SDK from the tested `mlx-metal` 0.31.2 pip wheel. Homebrew MLX 0.32 is incompatible with vllm.cpp v0.0.2. See [runtime setup](#mlx-runtime). |
 
 Backend features configure only bundled builds. The bundled build does not
 fetch CUTLASS or regenerate Triton kernels. It builds without the native HTTP
@@ -48,8 +48,10 @@ to the loader when running your application.
 
 ### MLX runtime
 
-For bundled `mlx`, place the SDK headers in `MLX_ROOT/include`, and `libmlx.dylib`
-and its non-system dependencies (such as the wheel's `libjaccl.dylib`) together
+For bundled `mlx`, set `MLX_ROOT` to the `mlx` directory from the tested
+`mlx-metal` 0.31.2 pip wheel. Homebrew's MLX 0.32 changed the buffer API and does
+not work with vllm.cpp v0.0.2. The SDK needs headers in `MLX_ROOT/include`, with
+`libmlx.dylib` and its non-system dependencies (such as `libjaccl.dylib`) together
 in `MLX_ROOT/lib`. The build stages those dylibs and `mlx.metallib` (from `lib`
 or the SDK root) under Cargo's output directory for `cargo test` and `cargo run`.
 This works with both bundled link modes; no `DYLD_LIBRARY_PATH` is needed.
@@ -79,15 +81,17 @@ history to logits processors. Vulkan embeddings fail; CUTLASS batching can
 change output, and CUDA BF16 cuBLASLt tests miss their tolerance.
 
 Native Metal ran Qwen3-0.6B on an M2 Pro at about 92 tok/s versus 11 on two CPU
-threads, including prefill, with identical measured text and four concurrent
-requests matching serial runs. v0.0.2 supports only OPT and Qwen3 on Metal.
+threads, including prefill, with identical measured text. Across both checks,
+13 of 14 four-request Metal batches matched serial results; one differed in
+later tokens but remained coherent. v0.0.2 supports only OPT and Qwen3 on Metal.
 Auto silently falls back to CPU for other architectures, including Gemma 3.
 The C API cannot require Metal.
 
 Native MLX can return corrupted text with status 0 from the second request on
 an engine and in concurrent batches. MLX is not ready for use.
-`VT_OP_PROVIDER_DISABLE=mlx` uses stable native Metal; `VT_METAL_SYNC_DISPATCH=1`
-also avoids corruption but is very slow.
+`VT_OP_PROVIDER_DISABLE=mlx` avoids the corruption by using native Metal.
+`VT_METAL_SYNC_DISPATCH=1` is a slow diagnostic that avoided the corruption
+in these tests, not a fix.
 
 ## License
 
