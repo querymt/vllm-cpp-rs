@@ -230,9 +230,12 @@ impl RequestOwners {
 }
 
 fn drop_contained<T>(value: T) {
-    // Captures and panic payloads may themselves panic in Drop.
     if let Err(payload) = catch_unwind(AssertUnwindSafe(|| drop(value))) {
-        std::mem::forget(payload);
+        // If destroying the panic payload itself panics, stop here rather than
+        // unwind out of the reaper or retry an unbounded chain of destructors.
+        if let Err(nested) = catch_unwind(AssertUnwindSafe(|| drop(payload))) {
+            std::mem::forget(nested);
+        }
     }
 }
 
