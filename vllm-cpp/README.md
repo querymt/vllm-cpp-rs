@@ -86,5 +86,13 @@ checkpoint instead, filter the test names to match the checkpoint's family.
   Path-based loaders check and return an error before constructing defaults.
   If constructing parameters yourself for a system library, compare
   `abi_version()` and `expected_abi_version()` first.
-- Metal and MLX are compiled in macOS CI but untested at runtime. See the
-  [workspace changelog](../CHANGELOG.md) for native GPU limitations.
+- Qwen3-0.6B on an Apple M2 Pro reached about 92 tok/s with Metal (`Auto`)
+  versus 11 on two CPU threads, including prefill, with identical measured text.
+  Four concurrent requests matched serial results. Native Metal supports only
+  OPT and Qwen3; `Auto` silently falls back to CPU for Gemma 3 and other
+  architectures. Neither the C API nor `Device` can require Metal.
+- Native v0.0.2 MLX can return corrupted text with status 0 on repeat requests
+  (starting with the second) and in concurrent batches, even through the C API.
+  MLX is not ready for use. `VT_OP_PROVIDER_DISABLE=mlx` uses stable native
+  Metal; `VT_METAL_SYNC_DISPATCH=1` also avoids corruption but is very slow.
+  See [MLX deployment](../vllm-cpp-sys/README.md#mlx-runtime) for the `mlx` feature's runtime files.

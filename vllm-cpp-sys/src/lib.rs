@@ -33,6 +33,11 @@
 //! external MLX features are experimental bundled build configuration and require
 //! their documented targets and native inputs.
 //!
+//! With bundled `mlx`, Cargo stages `libmlx.dylib`, its dependencies, and
+//! `mlx.metallib` together for tests and examples. A shipped application must
+//! package them together and give the final executable an rpath to that
+//! directory. In `system` mode, follow the external install's runtime setup.
+//!
 //! Native Linux `x86_64` CPU is the supported runtime tier. Building the bundled
 //! source requires `CMake` 3.24 or newer, a build tool, C11 and C++20 compilers,
 //! and a linker/C++ standard library. Documentation builds skip native

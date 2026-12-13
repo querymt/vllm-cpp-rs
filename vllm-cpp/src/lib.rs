@@ -30,7 +30,21 @@
 //! - Native parameter defaults panic on an ABI mismatch. Path-based loaders
 //!   return an error before constructing defaults. Compare [`abi_version`] and
 //!   [`expected_abi_version`] before creating parameters for a system library.
-//! - Metal and MLX are compiled in macOS CI but untested at runtime.
+//! - Native Metal ran Qwen3-0.6B on an M2 Pro at about 92 tok/s versus 11 on
+//!   two CPU threads, including prefill. Measured text matched and four
+//!   concurrent requests matched serial results. Only OPT and Qwen3 use Metal
+//!   in v0.0.2; [`Device::Auto`] silently falls back to CPU for other models
+//!   (including Gemma 3). Neither the C API nor [`Device`] can require Metal.
+//! - Native MLX is not ready for use: repeat and concurrent requests can return
+//!   corrupted text with status 0. `VT_OP_PROVIDER_DISABLE=mlx` uses stable
+//!   native Metal. `VT_METAL_SYNC_DISPATCH=1` also avoids corruption but is slow.
+//!
+//! # `mlx` feature
+//!
+//! Shipping an application with bundled `mlx` requires packaging
+//! `libmlx.dylib`, its dependencies, and `mlx.metallib` together, and adding an
+//! rpath to their directory to the final executable. With `system`, follow
+//! the external vllm.cpp install's runtime requirements.
 
 mod abi;
 mod callback;

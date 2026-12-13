@@ -58,7 +58,15 @@
 - `cuda-cutlass` can change one request's output when batched versus serial. Native CUDA BF16
   cuBLASLt matmul tests miss tolerance and greedy output can differ from CPU.
 - The previously reported CUDA teardown crash did not reproduce on the RTX 3090.
-- Metal and MLX are compiled in macOS CI but untested at runtime.
+- Metal verified with Qwen3-0.6B on an Apple M2 Pro: `Auto` reached about 92
+  tok/s versus 11 on two CPU threads, including prefill, with identical measured
+  text and four concurrent requests matching serial runs. Native Metal only
+  supports OPT and Qwen3; `Auto` silently falls back to CPU for other models
+  (including Gemma 3). Neither the C API nor `Device` can require Metal.
+- Native MLX corrupts repeat and concurrent outputs with status 0, including
+  through the C API. `VT_OP_PROVIDER_DISABLE=mlx` falls back to stable native
+  Metal; `VT_METAL_SYNC_DISPATCH=1` also avoids corruption but is very slow.
+  The bundled loader fix does not make the MLX provider ready for use.
 
 ## [0.0.1] - 2026-08-22
 

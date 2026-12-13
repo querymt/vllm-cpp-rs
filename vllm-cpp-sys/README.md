@@ -19,7 +19,7 @@ packages include the native sources.
 | `triton-aot` | CUDA with vendored Triton kernels | Enables `cuda`; no Python or Triton needed to build |
 | `vulkan` | Vulkan | Linux; headers and SPIR-V are included; a Vulkan loader and driver are needed at runtime |
 | `metal` | Metal | macOS arm64 and the Xcode Command Line Tools |
-| `mlx` | Metal with MLX | Enables `metal`; set `MLX_ROOT` to an MLX installation providing headers, the library, and `mlx.metallib` |
+| `mlx` | Metal with MLX | Enables `metal`; set `MLX_ROOT` to a compatible MLX SDK. See [runtime setup](#mlx-runtime) and the known correctness limitation below. |
 
 Backend features configure only bundled builds. The bundled build does not
 fetch CUTLASS or regenerate Triton kernels. It builds without the native HTTP
@@ -46,6 +46,21 @@ also link their native dependencies.
 For either dynamic mode, make the shared library and its dependencies visible
 to the loader when running your application.
 
+### MLX runtime
+
+For bundled `mlx`, place the SDK headers in `MLX_ROOT/include`, and `libmlx.dylib`
+and its non-system dependencies (such as the wheel's `libjaccl.dylib`) together
+in `MLX_ROOT/lib`. The build stages those dylibs and `mlx.metallib` (from `lib`
+or the SDK root) under Cargo's output directory for `cargo test` and `cargo run`.
+This works with both bundled link modes; no `DYLD_LIBRARY_PATH` is needed.
+
+To ship an application, package `libmlx.dylib`, its dependencies, and
+`mlx.metallib` together. Give the final executable an rpath to that directory,
+for example `-Wl,-rpath,@executable_path/../lib` for adjacent `bin/` and `lib/`
+directories. In bundled-dynamic mode, also ship `libvllm` under its install name.
+With `system`, the external vllm.cpp installation and the application are
+responsible for linking and locating the MLX runtime; the crate does not stage it.
+
 ## Known limitations (0.0.2)
 
 Raw callers must serialize `vllm_engine_load` calls, including against any
@@ -62,6 +77,17 @@ with the native default context. Overlong prompts can cause a heap buffer
 overflow, fixed upstream after v0.0.2. Native async scheduling passes empty token
 history to logits processors. Vulkan embeddings fail; CUTLASS batching can
 change output, and CUDA BF16 cuBLASLt tests miss their tolerance.
+
+Native Metal ran Qwen3-0.6B on an M2 Pro at about 92 tok/s versus 11 on two CPU
+threads, including prefill, with identical measured text and four concurrent
+requests matching serial runs. v0.0.2 supports only OPT and Qwen3 on Metal.
+Auto silently falls back to CPU for other architectures, including Gemma 3.
+The C API cannot require Metal.
+
+Native MLX can return corrupted text with status 0 from the second request on
+an engine and in concurrent batches. MLX is not ready for use.
+`VT_OP_PROVIDER_DISABLE=mlx` uses stable native Metal; `VT_METAL_SYNC_DISPATCH=1`
+also avoids corruption but is very slow.
 
 ## License
 
