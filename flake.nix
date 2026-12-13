@@ -22,9 +22,12 @@
         };
 
         rustToolchain = pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml;
+        # Select Nix's LLD without putting rust-overlay's empty gcc-ld shim first.
+        lldFlags = "-C linker-features=-lld -C link-arg=-fuse-ld=lld";
         mkShell = args: pkgs.mkShell (args // pkgs.lib.optionalAttrs (system == "x86_64-linux") {
-          # Select Nix's LLD without putting rust-overlay's empty gcc-ld shim first.
-          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS = "-C linker-features=-lld -C link-arg=-fuse-ld=lld";
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS = lldFlags;
+          # rustdoc does not inherit Cargo's target rustflags when linking doctests.
+          RUSTDOCFLAGS = lldFlags;
         });
       in {
         devShells =
