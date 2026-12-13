@@ -2,12 +2,12 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::ffi::CString;
 use std::fmt;
-use std::mem::{align_of, size_of};
+use std::marker::PhantomData;
 use std::os::raw::{c_char, c_void};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
 use std::slice;
-use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use vllm_cpp_sys as ffi;
@@ -104,8 +104,10 @@ impl Toggle {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum VideoDevice {
+    /// Use the CPU video backend.
     #[default]
     Cpu,
+    /// Require the CUDA video backend.
     Cuda,
 }
 
@@ -118,7 +120,7 @@ impl VideoDevice {
     }
 }
 
-/// Declared MiniMax-H3 DiT partition.
+/// Declared MiniMax-H3 `DiT` partition.
 ///
 /// Leaving the partition unset on [`VideoModelParams`] preserves native
 /// validation and its guidance for checkpoints whose partition cannot be
@@ -126,7 +128,9 @@ impl VideoDevice {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum VideoPartition {
+    /// First/last-frame-to-video-and-audio partition.
     Fl2va,
+    /// Reference-to-video-and-audio partition.
     Ref2va,
 }
 
@@ -146,9 +150,13 @@ impl VideoPartition {
 /// the requirement for 16 kHz mono audio remain native behavior.
 #[derive(Debug, Clone, Copy)]
 pub enum TranscriptionInput<'a> {
+    /// Path to a native-supported WAV file.
     WavFile(&'a Path),
+    /// Borrowed mono floating-point PCM.
     Pcm {
+        /// Audio samples, in playback order.
         samples: &'a [f32],
+        /// Sample rate in hertz; native transcription expects 16 kHz.
         sample_rate: u32,
     },
 }
@@ -167,17 +175,40 @@ fn path_to_cstring(path: &Path, field: &'static str) -> Result<CString, Error> {
 }
 
 fn frame_directory(path: &Path, field: &'static str) -> Result<CString, Error> {
-    let path = path_to_cstring(path, field)?;
     // Both loops in minimax_h3_video.cpp use "%s/frame_%06lld.ppm".
     // 06 is a MINIMUM width: the nonnegative int64_t reference index can
     // use 19 digits. 512 - 7 ("/frame_") - 19 - 4 (".ppm") - 1 (NUL) = 481.
     const MAX: usize = 512 - b"/frame_".len() - 19 - b".ppm".len() - 1;
+    let path = path_to_cstring(path, field)?;
     if path.as_bytes().len() > MAX {
         return Err(invalid_configuration(format!(
             "{field} exceeds {MAX} bytes"
         )));
     }
     Ok(path)
+}
+
+fn owned_text(value: &CString) -> &str {
+    value.to_str().expect("stored Rust string is UTF-8")
+}
+
+fn owned_path(value: &CString) -> &Path {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        Path::new(std::ffi::OsStr::from_bytes(value.as_bytes()))
+    }
+    #[cfg(not(unix))]
+    Path::new(owned_text(value))
+}
+
+// Only used for native default literals and the static strings in our setters.
+fn static_text(value: *const c_char) -> Option<&'static str> {
+    if value.is_null() {
+        return None;
+    }
+    // SAFETY: both sources are process-lifetime C strings.
+    unsafe { std::ffi::CStr::from_ptr(value) }.to_str().ok()
 }
 
 // Clones share immutable C allocations. Each setter replaces both the
@@ -187,7 +218,10 @@ fn store(slot: &mut Option<Arc<CString>>, text: CString) -> *const c_char {
 }
 
 /// Load options shared by the text, transcription and embedding engines.
-#[derive(Clone, Debug)]
+///
+/// # Panics
+/// `Default::default()` panics if the linked library uses a different ABI.
+#[derive(Clone)]
 #[must_use]
 pub struct ModelParams {
     pub(crate) raw: ffi::vllm_model_params,
@@ -212,17 +246,21 @@ impl Default for ModelParams {
         let raw = unsafe { ffi::vllm_model_params_default() };
         Self {
             raw,
-            model_path: Default::default(),
-            tokenizer_config_path: Default::default(),
-            tool_parser: Default::default(),
-            reasoning_parser: Default::default(),
-            speculative_config: Default::default(),
-            kv_transfer_config: Default::default(),
+            model_path: None,
+            tokenizer_config_path: None,
+            tool_parser: None,
+            reasoning_parser: None,
+            speculative_config: None,
+            kv_transfer_config: None,
         }
     }
 }
 
 impl ModelParams {
+    /// Sets the model path.
+    ///
+    /// # Errors
+    /// Returns an error if the path contains NUL or cannot be encoded for the platform.
     pub fn with_model_path(mut self, value: impl AsRef<Path>) -> Result<Self, Error> {
         self.raw.model_path = store(
             &mut self.model_path,
@@ -231,6 +269,16 @@ impl ModelParams {
         Ok(self)
     }
 
+    /// Returns the configured model path.
+    #[must_use]
+    pub fn model_path(&self) -> Option<&Path> {
+        self.model_path.as_deref().map(owned_path)
+    }
+
+    /// Sets the tokenizer config path.
+    ///
+    /// # Errors
+    /// Returns an error if the path contains NUL or cannot be encoded for the platform.
     pub fn with_tokenizer_config_path(mut self, value: impl AsRef<Path>) -> Result<Self, Error> {
         self.raw.tokenizer_config_path = store(
             &mut self.tokenizer_config_path,
@@ -239,6 +287,16 @@ impl ModelParams {
         Ok(self)
     }
 
+    /// Returns the configured tokenizer config path.
+    #[must_use]
+    pub fn tokenizer_config_path(&self) -> Option<&Path> {
+        self.tokenizer_config_path.as_deref().map(owned_path)
+    }
+
+    /// Sets the tool-call parser name.
+    ///
+    /// # Errors
+    /// Returns an error if the value contains an interior NUL.
     pub fn with_tool_parser(mut self, value: impl AsRef<str>) -> Result<Self, Error> {
         self.raw.tool_parser = store(
             &mut self.tool_parser,
@@ -247,6 +305,16 @@ impl ModelParams {
         Ok(self)
     }
 
+    /// Returns the configured tool parser.
+    #[must_use]
+    pub fn tool_parser(&self) -> Option<&str> {
+        self.tool_parser.as_deref().map(owned_text)
+    }
+
+    /// Sets the reasoning parser name.
+    ///
+    /// # Errors
+    /// Returns an error if the value contains an interior NUL.
     pub fn with_reasoning_parser(mut self, value: impl AsRef<str>) -> Result<Self, Error> {
         self.raw.reasoning_parser = store(
             &mut self.reasoning_parser,
@@ -255,6 +323,16 @@ impl ModelParams {
         Ok(self)
     }
 
+    /// Returns the configured reasoning parser.
+    #[must_use]
+    pub fn reasoning_parser(&self) -> Option<&str> {
+        self.reasoning_parser.as_deref().map(owned_text)
+    }
+
+    /// Sets the native speculative-decoding JSON configuration.
+    ///
+    /// # Errors
+    /// Returns an error if the value contains an interior NUL.
     pub fn with_speculative_config(mut self, value: impl AsRef<str>) -> Result<Self, Error> {
         self.raw.speculative_config = store(
             &mut self.speculative_config,
@@ -263,6 +341,16 @@ impl ModelParams {
         Ok(self)
     }
 
+    /// Returns the configured speculative config.
+    #[must_use]
+    pub fn speculative_config(&self) -> Option<&str> {
+        self.speculative_config.as_deref().map(owned_text)
+    }
+
+    /// Sets the native KV-transfer JSON configuration.
+    ///
+    /// # Errors
+    /// Returns an error if the value contains an interior NUL.
     pub fn with_kv_transfer_config(mut self, value: impl AsRef<str>) -> Result<Self, Error> {
         self.raw.kv_transfer_config = store(
             &mut self.kv_transfer_config,
@@ -271,68 +359,179 @@ impl ModelParams {
         Ok(self)
     }
 
+    /// Returns the configured kv transfer config.
+    #[must_use]
+    pub fn kv_transfer_config(&self) -> Option<&str> {
+        self.kv_transfer_config.as_deref().map(owned_text)
+    }
+
+    /// Sets the KV-cache block size in tokens.
     pub fn with_block_size(mut self, value: i32) -> Self {
         self.raw.block_size = value;
         self
     }
 
+    /// Returns the configured block size.
+    #[must_use]
+    pub fn block_size(&self) -> i32 {
+        self.raw.block_size
+    }
+
+    /// Sets the KV-cache block count.
     pub fn with_num_blocks(mut self, value: i32) -> Self {
         self.raw.num_blocks = value;
         self
     }
 
+    /// Returns the configured num blocks.
+    #[must_use]
+    pub fn num_blocks(&self) -> i32 {
+        self.raw.num_blocks
+    }
+
+    /// Sets the model context limit in tokens.
+    ///
+    /// Keep tokenized prompts within the effective context length.
+    ///
+    /// ```
+    /// use vllm_cpp::ModelParams;
+    /// let params = ModelParams::default().with_max_model_len(512);
+    /// assert_eq!(params.max_model_len(), 512);
+    /// ```
     pub fn with_max_model_len(mut self, value: i32) -> Self {
         self.raw.max_model_len = value;
         self
     }
 
+    /// Returns the configured max model len.
+    #[must_use]
+    pub fn max_model_len(&self) -> i32 {
+        self.raw.max_model_len
+    }
+
+    /// Sets the scheduler concurrency limit.
     pub fn with_max_num_seqs(mut self, value: i32) -> Self {
         self.raw.max_num_seqs = value;
         self
     }
 
+    /// Returns the configured max num seqs.
+    #[must_use]
+    pub fn max_num_seqs(&self) -> i32 {
+        self.raw.max_num_seqs
+    }
+
+    /// Sets whether to reuse cached prompt prefixes.
     pub fn with_prefix_caching(mut self, value: Toggle) -> Self {
         self.raw.enable_prefix_caching = value.as_native();
         self
     }
 
+    /// Returns the configured prefix caching.
+    #[must_use]
+    pub fn prefix_caching(&self) -> Toggle {
+        match self.raw.enable_prefix_caching {
+            1 => Toggle::On,
+            2 => Toggle::Off,
+            _ => Toggle::Default,
+        }
+    }
+
+    /// Sets the scheduler token budget per batch.
     pub fn with_max_num_batched_tokens(mut self, value: i32) -> Self {
         self.raw.max_num_batched_tokens = value;
         self
     }
 
+    /// Returns the configured max num batched tokens.
+    #[must_use]
+    pub fn max_num_batched_tokens(&self) -> i32 {
+        self.raw.max_num_batched_tokens
+    }
+
+    /// Sets the scheduler admission policy.
     pub fn with_scheduler(mut self, value: SchedulerPolicy) -> Self {
         self.raw.scheduling_policy = value.as_cstr().as_ptr();
         self
     }
 
+    /// Returns the configured scheduler.
+    #[must_use]
+    pub fn scheduler(&self) -> Option<SchedulerPolicy> {
+        match static_text(self.raw.scheduling_policy) {
+            Some("fcfs") => Some(SchedulerPolicy::Fcfs),
+            Some("priority") => Some(SchedulerPolicy::Priority),
+            Some("lpm") => Some(SchedulerPolicy::LongestPrefixMatch),
+            _ => None,
+        }
+    }
+
+    /// Sets whether constrained decoding may jump forward.
     pub fn with_jump_forward(mut self, value: Toggle) -> Self {
         self.raw.enable_jump_forward = value.as_native();
         self
     }
 
+    /// Returns the configured jump forward.
+    #[must_use]
+    pub fn jump_forward(&self) -> Toggle {
+        match self.raw.enable_jump_forward {
+            1 => Toggle::On,
+            2 => Toggle::Off,
+            _ => Toggle::Default,
+        }
+    }
+
+    /// Sets the native device selection.
     pub fn with_device(mut self, value: Device) -> Self {
         self.raw.device = value.as_native();
         self
     }
 
+    /// Returns the configured device.
+    #[must_use]
+    pub fn device(&self) -> Device {
+        match self.raw.device {
+            1 => Device::Cpu,
+            2 => Device::Cuda,
+            _ => Device::Auto,
+        }
+    }
+
+    /// Sets the fraction of accelerator memory available to the engine.
     pub fn with_gpu_memory_utilization(mut self, value: f64) -> Self {
         self.raw.gpu_memory_utilization = value;
         self
     }
 
+    /// Returns the configured gpu memory utilization.
+    #[must_use]
+    pub fn gpu_memory_utilization(&self) -> f64 {
+        self.raw.gpu_memory_utilization
+    }
+
+    /// Sets the explicit KV-cache memory budget in bytes.
     pub fn with_kv_cache_memory_bytes(mut self, value: i64) -> Self {
         self.raw.kv_cache_memory_bytes = value;
         self
     }
+
+    /// Returns the configured kv cache memory bytes.
+    #[must_use]
+    pub fn kv_cache_memory_bytes(&self) -> i64 {
+        self.raw.kv_cache_memory_bytes
+    }
 }
 /// A WAV path or borrowed PCM samples for one transcription.
-#[derive(Clone, Debug)]
+///
+/// # Panics
+/// `Default::default()` panics if the linked library uses a different ABI.
+#[derive(Clone)]
 #[must_use]
 pub struct TranscriptionParams<'a> {
     pub(crate) raw: ffi::vllm_transcription_params,
     path: Option<Arc<CString>>,
-    samples: Option<&'a [f32]>,
+    samples: PhantomData<&'a [f32]>,
 }
 
 // SAFETY: all pointers refer to immutable shared allocations, static
@@ -348,18 +547,21 @@ impl Default for TranscriptionParams<'_> {
         let raw = unsafe { ffi::vllm_transcription_params_default() };
         Self {
             raw,
-            path: Default::default(),
-            samples: Default::default(),
+            path: None,
+            samples: PhantomData,
         }
     }
 }
 
 impl<'a> TranscriptionParams<'a> {
+    /// Sets the WAV file or PCM input.
+    ///
+    /// # Errors
+    /// Returns an error for an unrepresentable path, sample count, or sample rate.
     pub fn with_input(mut self, input: TranscriptionInput<'a>) -> Result<Self, Error> {
         match input {
             TranscriptionInput::WavFile(path) => {
                 self.raw.audio_path = store(&mut self.path, path_to_cstring(path, "WAV path")?);
-                self.samples = None;
                 self.raw.pcm = ptr::null();
                 self.raw.sample_rate = 0;
                 self.raw.n_samples = 0;
@@ -370,7 +572,6 @@ impl<'a> TranscriptionParams<'a> {
             } => {
                 self.path = None;
                 self.raw.audio_path = ptr::null();
-                self.samples = Some(samples);
                 self.raw.pcm = samples.as_ptr();
                 self.raw.n_samples = i64::try_from(samples.len())
                     .map_err(|_| invalid_configuration("too many PCM samples"))?;
@@ -380,9 +581,31 @@ impl<'a> TranscriptionParams<'a> {
         }
         Ok(self)
     }
+
+    /// Returns the selected WAV or PCM input, if any.
+    #[must_use]
+    pub fn input(&self) -> Option<TranscriptionInput<'_>> {
+        if let Some(path) = self.path.as_deref() {
+            return Some(TranscriptionInput::WavFile(owned_path(path)));
+        }
+        if self.raw.pcm.is_null() {
+            return None;
+        }
+        let len = usize::try_from(self.raw.n_samples).ok()?;
+        let sample_rate = u32::try_from(self.raw.sample_rate).ok()?;
+        // SAFETY: the setter supplies this length and PhantomData retains the PCM borrow.
+        let samples = unsafe { slice::from_raw_parts(self.raw.pcm, len) };
+        Some(TranscriptionInput::Pcm {
+            samples,
+            sample_rate,
+        })
+    }
 }
 /// Checkpoint paths and device for a video engine.
-#[derive(Clone, Debug)]
+///
+/// # Panics
+/// `Default::default()` panics if the linked library uses a different ABI.
+#[derive(Clone)]
 #[must_use]
 pub struct VideoModelParams {
     pub(crate) raw: ffi::vllm_video_model_params,
@@ -409,19 +632,23 @@ impl Default for VideoModelParams {
         let raw = unsafe { ffi::vllm_video_model_params_default() };
         Self {
             raw,
-            dit_path: Default::default(),
-            encoder_path: Default::default(),
-            tokenizer_path: Default::default(),
-            video_vae_path: Default::default(),
-            video_vae_config_path: Default::default(),
-            audio_vae_path: Default::default(),
-            audio_vae_config_path: Default::default(),
-            prompt_embeds_path: Default::default(),
+            dit_path: None,
+            encoder_path: None,
+            tokenizer_path: None,
+            video_vae_path: None,
+            video_vae_config_path: None,
+            audio_vae_path: None,
+            audio_vae_config_path: None,
+            prompt_embeds_path: None,
         }
     }
 }
 
 impl VideoModelParams {
+    /// Sets the dit path.
+    ///
+    /// # Errors
+    /// Returns an error if the path contains NUL or cannot be encoded for the platform.
     pub fn with_dit_path(mut self, value: impl AsRef<Path>) -> Result<Self, Error> {
         self.raw.dit_path = store(
             &mut self.dit_path,
@@ -430,6 +657,16 @@ impl VideoModelParams {
         Ok(self)
     }
 
+    /// Returns the configured dit path.
+    #[must_use]
+    pub fn dit_path(&self) -> Option<&Path> {
+        self.dit_path.as_deref().map(owned_path)
+    }
+
+    /// Sets the encoder path.
+    ///
+    /// # Errors
+    /// Returns an error if the path contains NUL or cannot be encoded for the platform.
     pub fn with_encoder_path(mut self, value: impl AsRef<Path>) -> Result<Self, Error> {
         self.raw.encoder_path = store(
             &mut self.encoder_path,
@@ -438,6 +675,16 @@ impl VideoModelParams {
         Ok(self)
     }
 
+    /// Returns the configured encoder path.
+    #[must_use]
+    pub fn encoder_path(&self) -> Option<&Path> {
+        self.encoder_path.as_deref().map(owned_path)
+    }
+
+    /// Sets the tokenizer path.
+    ///
+    /// # Errors
+    /// Returns an error if the path contains NUL or cannot be encoded for the platform.
     pub fn with_tokenizer_path(mut self, value: impl AsRef<Path>) -> Result<Self, Error> {
         self.raw.tokenizer_path = store(
             &mut self.tokenizer_path,
@@ -446,6 +693,16 @@ impl VideoModelParams {
         Ok(self)
     }
 
+    /// Returns the configured tokenizer path.
+    #[must_use]
+    pub fn tokenizer_path(&self) -> Option<&Path> {
+        self.tokenizer_path.as_deref().map(owned_path)
+    }
+
+    /// Sets the video vae path.
+    ///
+    /// # Errors
+    /// Returns an error if the path contains NUL or cannot be encoded for the platform.
     pub fn with_video_vae_path(mut self, value: impl AsRef<Path>) -> Result<Self, Error> {
         self.raw.video_vae_path = store(
             &mut self.video_vae_path,
@@ -454,6 +711,16 @@ impl VideoModelParams {
         Ok(self)
     }
 
+    /// Returns the configured video vae path.
+    #[must_use]
+    pub fn video_vae_path(&self) -> Option<&Path> {
+        self.video_vae_path.as_deref().map(owned_path)
+    }
+
+    /// Sets the video vae config path.
+    ///
+    /// # Errors
+    /// Returns an error if the path contains NUL or cannot be encoded for the platform.
     pub fn with_video_vae_config_path(mut self, value: impl AsRef<Path>) -> Result<Self, Error> {
         self.raw.video_vae_config_path = store(
             &mut self.video_vae_config_path,
@@ -462,6 +729,16 @@ impl VideoModelParams {
         Ok(self)
     }
 
+    /// Returns the configured video vae config path.
+    #[must_use]
+    pub fn video_vae_config_path(&self) -> Option<&Path> {
+        self.video_vae_config_path.as_deref().map(owned_path)
+    }
+
+    /// Sets the audio vae path.
+    ///
+    /// # Errors
+    /// Returns an error if the path contains NUL or cannot be encoded for the platform.
     pub fn with_audio_vae_path(mut self, value: impl AsRef<Path>) -> Result<Self, Error> {
         self.raw.audio_vae_path = store(
             &mut self.audio_vae_path,
@@ -470,6 +747,16 @@ impl VideoModelParams {
         Ok(self)
     }
 
+    /// Returns the configured audio vae path.
+    #[must_use]
+    pub fn audio_vae_path(&self) -> Option<&Path> {
+        self.audio_vae_path.as_deref().map(owned_path)
+    }
+
+    /// Sets the audio vae config path.
+    ///
+    /// # Errors
+    /// Returns an error if the path contains NUL or cannot be encoded for the platform.
     pub fn with_audio_vae_config_path(mut self, value: impl AsRef<Path>) -> Result<Self, Error> {
         self.raw.audio_vae_config_path = store(
             &mut self.audio_vae_config_path,
@@ -478,6 +765,16 @@ impl VideoModelParams {
         Ok(self)
     }
 
+    /// Returns the configured audio vae config path.
+    #[must_use]
+    pub fn audio_vae_config_path(&self) -> Option<&Path> {
+        self.audio_vae_config_path.as_deref().map(owned_path)
+    }
+
+    /// Sets the prompt embeds path.
+    ///
+    /// # Errors
+    /// Returns an error if the path contains NUL or cannot be encoded for the platform.
     pub fn with_prompt_embeds_path(mut self, value: impl AsRef<Path>) -> Result<Self, Error> {
         self.raw.prompt_embeds_path = store(
             &mut self.prompt_embeds_path,
@@ -486,28 +783,73 @@ impl VideoModelParams {
         Ok(self)
     }
 
+    /// Returns the configured prompt embeds path.
+    #[must_use]
+    pub fn prompt_embeds_path(&self) -> Option<&Path> {
+        self.prompt_embeds_path.as_deref().map(owned_path)
+    }
+
+    /// Sets the checkpoint partition.
     pub fn with_partition(mut self, value: VideoPartition) -> Self {
         self.raw.partition = value.as_cstr().as_ptr();
         self
     }
 
+    /// Returns the configured partition.
+    #[must_use]
+    pub fn partition(&self) -> Option<VideoPartition> {
+        match static_text(self.raw.partition) {
+            Some("fl2va") => Some(VideoPartition::Fl2va),
+            Some("ref2va") => Some(VideoPartition::Ref2va),
+            _ => None,
+        }
+    }
+
+    /// Sets the native device selection.
     pub fn with_device(mut self, value: VideoDevice) -> Self {
         self.raw.device = value.as_native();
         self
     }
 
+    /// Returns the configured device.
+    #[must_use]
+    pub fn device(&self) -> VideoDevice {
+        if self.raw.device == 1 {
+            VideoDevice::Cuda
+        } else {
+            VideoDevice::Cpu
+        }
+    }
+
+    /// Sets whether to dequantize weights to BF16.
     pub fn with_dequant_bf16(mut self, value: bool) -> Self {
         self.raw.dequant_bf16 = i32::from(value);
         self
     }
 
+    /// Returns the configured dequant bf16.
+    #[must_use]
+    pub fn dequant_bf16(&self) -> bool {
+        self.raw.dequant_bf16 != 0
+    }
+
+    /// Sets whether to keep FP4 weights resident.
     pub fn with_fp4_resident(mut self, value: bool) -> Self {
         self.raw.fp4_resident = i32::from(value);
         self
     }
+
+    /// Returns the configured fp4 resident.
+    #[must_use]
+    pub fn fp4_resident(&self) -> bool {
+        self.raw.fp4_resident != 0
+    }
 }
 /// Options for generating frames and WAV audio.
-#[derive(Clone, Debug)]
+///
+/// # Panics
+/// `Default::default()` panics if the linked library uses a different ABI.
+#[derive(Clone)]
 #[must_use]
 pub struct VideoParams {
     pub(crate) raw: ffi::vllm_video_params,
@@ -533,23 +875,37 @@ impl Default for VideoParams {
         let raw = unsafe { ffi::vllm_video_params_default() };
         Self {
             raw,
-            prompt: Default::default(),
-            output_dir: Default::default(),
-            first_frame: Default::default(),
-            last_frame: Default::default(),
-            reference_image: Default::default(),
-            reference_video: Default::default(),
-            reference_audio: Default::default(),
+            prompt: None,
+            output_dir: None,
+            first_frame: None,
+            last_frame: None,
+            reference_image: None,
+            reference_video: None,
+            reference_audio: None,
         }
     }
 }
 
 impl VideoParams {
+    /// Sets the text conditioning prompt.
+    ///
+    /// # Errors
+    /// Returns an error if the value contains an interior NUL.
     pub fn with_prompt(mut self, value: impl AsRef<str>) -> Result<Self, Error> {
         self.raw.prompt = store(&mut self.prompt, to_cstring(value.as_ref(), "prompt")?);
         Ok(self)
     }
 
+    /// Returns the configured prompt.
+    #[must_use]
+    pub fn prompt(&self) -> Option<&str> {
+        self.prompt.as_deref().map(owned_text)
+    }
+
+    /// Sets the directory for generated files.
+    ///
+    /// # Errors
+    /// Returns an error if the path cannot be encoded or exceeds the native frame-path limit.
     pub fn with_output_dir(mut self, value: impl AsRef<Path>) -> Result<Self, Error> {
         self.raw.output_dir = store(
             &mut self.output_dir,
@@ -558,6 +914,16 @@ impl VideoParams {
         Ok(self)
     }
 
+    /// Returns the configured output dir.
+    #[must_use]
+    pub fn output_dir(&self) -> Option<&Path> {
+        self.output_dir.as_deref().map(owned_path)
+    }
+
+    /// Sets the first keyframe path.
+    ///
+    /// # Errors
+    /// Returns an error if the path contains NUL or cannot be encoded for the platform.
     pub fn with_first_frame(mut self, value: impl AsRef<Path>) -> Result<Self, Error> {
         self.raw.first_frame = store(
             &mut self.first_frame,
@@ -566,6 +932,16 @@ impl VideoParams {
         Ok(self)
     }
 
+    /// Returns the configured first frame.
+    #[must_use]
+    pub fn first_frame(&self) -> Option<&Path> {
+        self.first_frame.as_deref().map(owned_path)
+    }
+
+    /// Sets the final keyframe path.
+    ///
+    /// # Errors
+    /// Returns an error if the path contains NUL or cannot be encoded for the platform.
     pub fn with_last_frame(mut self, value: impl AsRef<Path>) -> Result<Self, Error> {
         self.raw.last_frame = store(
             &mut self.last_frame,
@@ -574,6 +950,16 @@ impl VideoParams {
         Ok(self)
     }
 
+    /// Returns the configured last frame.
+    #[must_use]
+    pub fn last_frame(&self) -> Option<&Path> {
+        self.last_frame.as_deref().map(owned_path)
+    }
+
+    /// Sets the reference image path.
+    ///
+    /// # Errors
+    /// Returns an error if the path contains NUL or cannot be encoded for the platform.
     pub fn with_reference_image(mut self, value: impl AsRef<Path>) -> Result<Self, Error> {
         self.raw.ref_image = store(
             &mut self.reference_image,
@@ -582,6 +968,16 @@ impl VideoParams {
         Ok(self)
     }
 
+    /// Returns the configured reference image.
+    #[must_use]
+    pub fn reference_image(&self) -> Option<&Path> {
+        self.reference_image.as_deref().map(owned_path)
+    }
+
+    /// Sets the directory of reference frames.
+    ///
+    /// # Errors
+    /// Returns an error if the path cannot be encoded or exceeds the native frame-path limit.
     pub fn with_reference_video(mut self, value: impl AsRef<Path>) -> Result<Self, Error> {
         self.raw.ref_video = store(
             &mut self.reference_video,
@@ -590,6 +986,16 @@ impl VideoParams {
         Ok(self)
     }
 
+    /// Returns the configured reference video.
+    #[must_use]
+    pub fn reference_video(&self) -> Option<&Path> {
+        self.reference_video.as_deref().map(owned_path)
+    }
+
+    /// Sets the reference audio path.
+    ///
+    /// # Errors
+    /// Returns an error if the path contains NUL or cannot be encoded for the platform.
     pub fn with_reference_audio(mut self, value: impl AsRef<Path>) -> Result<Self, Error> {
         self.raw.ref_audio = store(
             &mut self.reference_audio,
@@ -598,35 +1004,79 @@ impl VideoParams {
         Ok(self)
     }
 
+    /// Returns the configured reference audio.
+    #[must_use]
+    pub fn reference_audio(&self) -> Option<&Path> {
+        self.reference_audio.as_deref().map(owned_path)
+    }
+
+    /// Sets the number of output frames.
     pub fn with_num_frames(mut self, value: i32) -> Self {
         self.raw.num_frames = value;
         self
     }
 
+    /// Returns the configured num frames.
+    #[must_use]
+    pub fn num_frames(&self) -> i32 {
+        self.raw.num_frames
+    }
+
+    /// Sets the number of denoising steps.
     pub fn with_steps(mut self, value: i32) -> Self {
         self.raw.steps = value;
         self
     }
 
+    /// Returns the configured steps.
+    #[must_use]
+    pub fn steps(&self) -> i32 {
+        self.raw.steps
+    }
+
+    /// Sets the conditioning noise level.
     pub fn with_noise_augmentation(mut self, value: f32) -> Self {
         self.raw.noise_aug = value;
         self
     }
 
+    /// Returns the configured noise augmentation.
+    #[must_use]
+    pub fn noise_augmentation(&self) -> f32 {
+        self.raw.noise_aug
+    }
+
+    /// Sets the frame width and height in pixels.
     pub fn with_dimensions(mut self, width: i32, height: i32) -> Self {
         self.raw.width = width;
         self.raw.height = height;
         self
     }
 
+    /// Returns the configured width and height in pixels.
+    #[must_use]
+    pub fn dimensions(&self) -> (i32, i32) {
+        (self.raw.width, self.raw.height)
+    }
+
+    /// Sets the optional random seed.
     pub fn with_seed(mut self, value: Option<u64>) -> Self {
         self.raw.seed = value.unwrap_or_default();
         self.raw.has_seed = i32::from(value.is_some());
         self
     }
+
+    /// Returns the configured seed.
+    #[must_use]
+    pub fn seed(&self) -> Option<u64> {
+        (self.raw.has_seed != 0).then_some(self.raw.seed)
+    }
 }
 /// Inputs to native ffmpeg argument composition.
-#[derive(Clone, Debug)]
+///
+/// # Panics
+/// `Default::default()` panics if the linked library uses a different ABI.
+#[derive(Clone)]
 #[must_use]
 pub struct VideoMuxParams {
     pub(crate) raw: ffi::vllm_video_mux_params,
@@ -648,14 +1098,18 @@ impl Default for VideoMuxParams {
         let raw = unsafe { ffi::vllm_video_mux_params_default() };
         Self {
             raw,
-            frame_pattern: Default::default(),
-            output_path: Default::default(),
-            audio_path: Default::default(),
+            frame_pattern: None,
+            output_path: None,
+            audio_path: None,
         }
     }
 }
 
 impl VideoMuxParams {
+    /// Sets the printf-style input frame pattern.
+    ///
+    /// # Errors
+    /// Returns an error if the path contains NUL or cannot be encoded for the platform.
     pub fn with_frame_pattern(mut self, value: impl AsRef<Path>) -> Result<Self, Error> {
         self.raw.frames = store(
             &mut self.frame_pattern,
@@ -664,6 +1118,16 @@ impl VideoMuxParams {
         Ok(self)
     }
 
+    /// Returns the configured frame pattern.
+    #[must_use]
+    pub fn frame_pattern(&self) -> Option<&Path> {
+        self.frame_pattern.as_deref().map(owned_path)
+    }
+
+    /// Sets the muxed video output path.
+    ///
+    /// # Errors
+    /// Returns an error if the path contains NUL or cannot be encoded for the platform.
     pub fn with_output_path(mut self, value: impl AsRef<Path>) -> Result<Self, Error> {
         self.raw.output_path = store(
             &mut self.output_path,
@@ -672,6 +1136,16 @@ impl VideoMuxParams {
         Ok(self)
     }
 
+    /// Returns the configured output path.
+    #[must_use]
+    pub fn output_path(&self) -> Option<&Path> {
+        self.output_path.as_deref().map(owned_path)
+    }
+
+    /// Sets the optional WAV input path.
+    ///
+    /// # Errors
+    /// Returns an error if the path contains NUL or cannot be encoded for the platform.
     pub fn with_audio_path(mut self, value: impl AsRef<Path>) -> Result<Self, Error> {
         self.raw.audio_path = store(
             &mut self.audio_path,
@@ -680,14 +1154,34 @@ impl VideoMuxParams {
         Ok(self)
     }
 
+    /// Returns the configured audio path.
+    #[must_use]
+    pub fn audio_path(&self) -> Option<&Path> {
+        self.audio_path.as_deref().map(owned_path)
+    }
+
+    /// Sets the output frame rate.
     pub fn with_fps(mut self, value: i32) -> Self {
         self.raw.fps = value;
         self
     }
 
+    /// Returns the configured fps.
+    #[must_use]
+    pub fn fps(&self) -> i32 {
+        self.raw.fps
+    }
+
+    /// Sets the ffmpeg constant rate factor.
     pub fn with_crf(mut self, value: i32) -> Self {
         self.raw.crf = value;
         self
+    }
+
+    /// Returns the configured crf.
+    #[must_use]
+    pub fn crf(&self) -> i32 {
+        self.raw.crf
     }
 }
 
@@ -714,10 +1208,15 @@ impl fmt::Debug for LogitsProcessor {
 /// One engine-side structured decoding constraint.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum StructuredOutput {
+    /// JSON Schema serialized as text.
     JsonSchema(String),
+    /// Regular-expression constraint.
     Regex(String),
+    /// Allowed literal outputs.
     Choice(Vec<String>),
+    /// Grammar constraint in native syntax.
     Grammar(String),
+    /// Any JSON object.
     JsonObject,
 }
 
@@ -735,7 +1234,10 @@ impl StringList {
 }
 
 /// Sampling options reusable across requests.
-#[derive(Clone, Debug)]
+///
+/// # Panics
+/// `Default::default()` panics if the linked library uses a different ABI.
+#[derive(Clone)]
 #[must_use]
 pub struct SamplingParams {
     raw: ffi::vllm_sampling_params,
@@ -758,33 +1260,61 @@ impl Default for SamplingParams {
         let raw = unsafe { ffi::vllm_sampling_params_default() };
         Self {
             raw,
-            stop: Default::default(),
-            constraint: Default::default(),
-            choices: Default::default(),
-            processor: Default::default(),
+            stop: StringList::default(),
+            constraint: None,
+            choices: StringList::default(),
+            processor: None,
         }
     }
 }
 
 impl SamplingParams {
+    /// Sets the sampling temperature (zero selects greedy decoding).
     pub fn with_temperature(mut self, value: f32) -> Self {
         self.raw.temperature = value;
         self
     }
 
+    /// Returns the configured temperature.
+    #[must_use]
+    pub fn temperature(&self) -> f32 {
+        self.raw.temperature
+    }
+
+    /// Sets the cumulative probability cutoff.
     pub fn with_top_p(mut self, value: f32) -> Self {
         self.raw.top_p = value;
         self
     }
 
+    /// Returns the configured top p.
+    #[must_use]
+    pub fn top_p(&self) -> f32 {
+        self.raw.top_p
+    }
+
+    /// Sets the limit on candidate tokens.
     pub fn with_top_k(mut self, value: i32) -> Self {
         self.raw.top_k = value;
         self
     }
 
+    /// Returns the configured top k.
+    #[must_use]
+    pub fn top_k(&self) -> i32 {
+        self.raw.top_k
+    }
+
+    /// Sets the probability cutoff relative to the most likely token.
     pub fn with_min_p(mut self, value: f32) -> Self {
         self.raw.min_p = value;
         self
+    }
+
+    /// Returns the configured min p.
+    #[must_use]
+    pub fn min_p(&self) -> f32 {
+        self.raw.min_p
     }
 
     /// Nonpositive values request unbounded generation.
@@ -793,29 +1323,70 @@ impl SamplingParams {
         self
     }
 
+    /// Returns the configured max tokens.
+    #[must_use]
+    pub fn max_tokens(&self) -> i32 {
+        self.raw.max_tokens
+    }
+
+    /// Sets the penalty for already-present tokens.
     pub fn with_presence_penalty(mut self, value: f32) -> Self {
         self.raw.presence_penalty = value;
         self
     }
 
+    /// Returns the configured presence penalty.
+    #[must_use]
+    pub fn presence_penalty(&self) -> f32 {
+        self.raw.presence_penalty
+    }
+
+    /// Sets the penalty proportional to token count.
     pub fn with_frequency_penalty(mut self, value: f32) -> Self {
         self.raw.frequency_penalty = value;
         self
     }
 
+    /// Returns the configured frequency penalty.
+    #[must_use]
+    pub fn frequency_penalty(&self) -> f32 {
+        self.raw.frequency_penalty
+    }
+
+    /// Sets the repetition multiplier.
     pub fn with_repetition_penalty(mut self, value: f32) -> Self {
         self.raw.repetition_penalty = value;
         self
     }
 
+    /// Returns the configured repetition penalty.
+    #[must_use]
+    pub fn repetition_penalty(&self) -> f32 {
+        self.raw.repetition_penalty
+    }
+
+    /// Sets the minimum generation length.
     pub fn with_min_tokens(mut self, value: i32) -> Self {
         self.raw.min_tokens = value;
         self
     }
 
+    /// Returns the configured min tokens.
+    #[must_use]
+    pub fn min_tokens(&self) -> i32 {
+        self.raw.min_tokens
+    }
+
+    /// Sets whether to ignore end-of-sequence tokens.
     pub fn with_ignore_eos(mut self, value: bool) -> Self {
         self.raw.ignore_eos = i32::from(value);
         self
+    }
+
+    /// Returns the configured ignore eos.
+    #[must_use]
+    pub fn ignore_eos(&self) -> bool {
+        self.raw.ignore_eos != 0
     }
 
     /// Native casts `Some(u64::MAX)` to -1, meaning unseeded.
@@ -825,21 +1396,43 @@ impl SamplingParams {
         self
     }
 
+    /// Returns the configured seed.
+    #[must_use]
+    pub fn seed(&self) -> Option<u64> {
+        (self.raw.has_seed != 0).then_some(self.raw.seed)
+    }
+
+    /// Creates native sampling defaults with temperature set to zero.
+    ///
+    /// # Panics
+    /// Panics if the linked native library uses a different ABI.
     pub fn greedy() -> Self {
         Self::default().with_temperature(0.0)
     }
 
     /// Appends one owned stop string.
-    pub fn with_stop(mut self, value: &str) -> Result<Self, Error> {
+    ///
+    /// # Errors
+    /// Returns an error if the stop string contains NUL or the list is too long.
+    pub fn with_stop(mut self, value: impl AsRef<str>) -> Result<Self, Error> {
         self.stop
             .values
-            .push(Arc::new(to_cstring(value, "stop string")?));
+            .push(Arc::new(to_cstring(value.as_ref(), "stop string")?));
         self.raw.n_stop = length_to_i32(self.stop.values.len(), "stop strings")?;
         self.raw.stop = self.stop.refresh();
         Ok(self)
     }
 
+    /// Returns the configured stop.
+    #[must_use]
+    pub fn stop(&self) -> impl ExactSizeIterator<Item = &str> + '_ {
+        self.stop.values.iter().map(|value| owned_text(value))
+    }
+
     /// Replaces any previous constraint.
+    ///
+    /// # Errors
+    /// Returns an error for an empty choice list, interior NUL, or too many choices.
     pub fn with_structured_output(mut self, output: StructuredOutput) -> Result<Self, Error> {
         self.raw.structured_json = ptr::null();
         self.raw.structured_regex = ptr::null();
@@ -852,19 +1445,19 @@ impl SamplingParams {
         match output {
             StructuredOutput::JsonSchema(value) => {
                 self.raw.structured_json =
-                    store(&mut self.constraint, to_cstring(&value, "JSON schema")?)
+                    store(&mut self.constraint, to_cstring(&value, "JSON schema")?);
             }
             StructuredOutput::Regex(value) => {
                 self.raw.structured_regex = store(
                     &mut self.constraint,
                     to_cstring(&value, "structured regex")?,
-                )
+                );
             }
             StructuredOutput::Grammar(value) => {
                 self.raw.structured_grammar = store(
                     &mut self.constraint,
                     to_cstring(&value, "structured grammar")?,
-                )
+                );
             }
             StructuredOutput::JsonObject => self.raw.structured_json_object = 1,
             StructuredOutput::Choice(values) => {
@@ -882,6 +1475,31 @@ impl SamplingParams {
         Ok(self)
     }
 
+    /// Returns a copy of the active output constraint, if one is set.
+    #[must_use]
+    pub fn structured_output(&self) -> Option<StructuredOutput> {
+        if self.raw.structured_json_object != 0 {
+            return Some(StructuredOutput::JsonObject);
+        }
+        if !self.choices.values.is_empty() {
+            return Some(StructuredOutput::Choice(
+                self.choices
+                    .values
+                    .iter()
+                    .map(|v| owned_text(v).to_owned())
+                    .collect(),
+            ));
+        }
+        let text = owned_text(self.constraint.as_deref()?).to_owned();
+        if !self.raw.structured_json.is_null() {
+            Some(StructuredOutput::JsonSchema(text))
+        } else if !self.raw.structured_regex.is_null() {
+            Some(StructuredOutput::Regex(text))
+        } else {
+            Some(StructuredOutput::Grammar(text))
+        }
+    }
+
     /// Runs on the sampling worker. Do not block on this engine. NaNs are
     /// masked with negative infinity, including on panic. A panic disables
     /// the processor for this request but does not stop native generation.
@@ -895,6 +1513,14 @@ impl SamplingParams {
     {
         self.processor = Some(Arc::new(LogitsProcessor(Some(Box::new(processor)))));
         self
+    }
+
+    /// Returns the registered processor, without its native request state.
+    #[must_use]
+    pub fn logits_processor(&self) -> Option<&DynLogitsProcessor> {
+        self.processor
+            .as_deref()
+            .and_then(|processor| processor.0.as_deref())
     }
 
     // Only the registration must survive submission; the strings are
@@ -919,9 +1545,116 @@ impl SamplingParams {
         Ok((raw, Some(registration)))
     }
 }
-const PROCESSOR_OK: u8 = 0;
-const PROCESSOR_PANICKED: u8 = 1;
-const PROCESSOR_INVALID_INPUT: u8 = 2;
+impl fmt::Debug for ModelParams {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ModelParams")
+            .field("model_path", &self.model_path())
+            .field("tokenizer_config_path", &self.tokenizer_config_path())
+            .field("tool_parser", &self.tool_parser())
+            .field("reasoning_parser", &self.reasoning_parser())
+            .field("speculative_config", &self.speculative_config())
+            .field("kv_transfer_config", &self.kv_transfer_config())
+            .field("block_size", &self.block_size())
+            .field("num_blocks", &self.num_blocks())
+            .field("max_model_len", &self.max_model_len())
+            .field("max_num_seqs", &self.max_num_seqs())
+            .field("prefix_caching", &self.prefix_caching())
+            .field("max_num_batched_tokens", &self.max_num_batched_tokens())
+            .field("scheduler", &self.scheduler())
+            .field("jump_forward", &self.jump_forward())
+            .field("device", &self.device())
+            .field("gpu_memory_utilization", &self.gpu_memory_utilization())
+            .field("kv_cache_memory_bytes", &self.kv_cache_memory_bytes())
+            .finish()
+    }
+}
+
+impl fmt::Debug for VideoModelParams {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("VideoModelParams")
+            .field("dit_path", &self.dit_path())
+            .field("encoder_path", &self.encoder_path())
+            .field("tokenizer_path", &self.tokenizer_path())
+            .field("video_vae_path", &self.video_vae_path())
+            .field("video_vae_config_path", &self.video_vae_config_path())
+            .field("audio_vae_path", &self.audio_vae_path())
+            .field("audio_vae_config_path", &self.audio_vae_config_path())
+            .field("prompt_embeds_path", &self.prompt_embeds_path())
+            .field("partition", &self.partition())
+            .field("device", &self.device())
+            .field("dequant_bf16", &self.dequant_bf16())
+            .field("fp4_resident", &self.fp4_resident())
+            .finish()
+    }
+}
+
+impl fmt::Debug for VideoParams {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("VideoParams")
+            .field("prompt", &self.prompt())
+            .field("output_dir", &self.output_dir())
+            .field("first_frame", &self.first_frame())
+            .field("last_frame", &self.last_frame())
+            .field("reference_image", &self.reference_image())
+            .field("reference_video", &self.reference_video())
+            .field("reference_audio", &self.reference_audio())
+            .field("num_frames", &self.num_frames())
+            .field("steps", &self.steps())
+            .field("noise_augmentation", &self.noise_augmentation())
+            .field("seed", &self.seed())
+            .field("dimensions", &self.dimensions())
+            .finish()
+    }
+}
+
+impl fmt::Debug for VideoMuxParams {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("VideoMuxParams")
+            .field("frame_pattern", &self.frame_pattern())
+            .field("output_path", &self.output_path())
+            .field("audio_path", &self.audio_path())
+            .field("fps", &self.fps())
+            .field("crf", &self.crf())
+            .finish()
+    }
+}
+
+impl fmt::Debug for SamplingParams {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SamplingParams")
+            .field("temperature", &self.temperature())
+            .field("top_p", &self.top_p())
+            .field("top_k", &self.top_k())
+            .field("min_p", &self.min_p())
+            .field("max_tokens", &self.max_tokens())
+            .field("presence_penalty", &self.presence_penalty())
+            .field("frequency_penalty", &self.frequency_penalty())
+            .field("repetition_penalty", &self.repetition_penalty())
+            .field("min_tokens", &self.min_tokens())
+            .field("ignore_eos", &self.ignore_eos())
+            .field("seed", &self.seed())
+            .field("stop", &self.stop().collect::<Vec<_>>())
+            .field("structured_output", &self.structured_output())
+            .field("logits_processor", &self.logits_processor().is_some())
+            .finish()
+    }
+}
+
+impl fmt::Debug for TranscriptionParams<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TranscriptionParams")
+            .field("wav_path", &self.path.as_deref().map(owned_path))
+            .field("sample_rate", &self.raw.sample_rate)
+            .field("sample_count", &self.raw.n_samples)
+            .finish()
+    }
+}
+
+#[derive(Clone, Copy)]
+enum ProcessorFailure {
+    Panicked,
+    InvalidInput,
+}
 
 static NEXT_PROCESSOR_ID: AtomicUsize = AtomicUsize::new(1);
 static LOGITS_PROCESSORS: OnceLock<Mutex<HashMap<usize, Weak<LogitsProcessorState>>>> =
@@ -943,7 +1676,7 @@ impl LogitsProcessorRegistration {
         let state = Arc::new(LogitsProcessorState {
             callback,
             engine,
-            failure: AtomicU8::new(PROCESSOR_OK),
+            failure: Mutex::new(None),
         });
         lock_unpoisoned(logits_processor_registry()).insert(id, Arc::downgrade(&state));
         Ok(Self { id, state })
@@ -977,32 +1710,23 @@ fn registered_logits_processor(id: usize) -> Option<Arc<LogitsProcessorState>> {
 struct LogitsProcessorState {
     callback: Arc<LogitsProcessor>,
     engine: usize,
-    failure: AtomicU8,
+    failure: Mutex<Option<ProcessorFailure>>,
 }
 
 impl LogitsProcessorState {
     pub(crate) fn error(&self) -> Option<Error> {
-        match self.failure.load(Ordering::Acquire) {
-            PROCESSOR_OK => None,
-            PROCESSOR_PANICKED => Some(Error::LogitsProcessorPanicked),
-            PROCESSOR_INVALID_INPUT => Some(Error::Runtime {
+        match *lock_unpoisoned(&self.failure) {
+            None => None,
+            Some(ProcessorFailure::Panicked) => Some(Error::LogitsProcessorPanicked),
+            Some(ProcessorFailure::InvalidInput) => Some(Error::Runtime {
                 message: "native logits processor callback received invalid pointers or lengths"
-                    .to_owned(),
-            }),
-            _ => Some(Error::Runtime {
-                message: "native logits processor callback entered an unknown failure state"
                     .to_owned(),
             }),
         }
     }
 
-    fn record_failure(&self, failure: u8) {
-        let _ = self.failure.compare_exchange(
-            PROCESSOR_OK,
-            failure,
-            Ordering::AcqRel,
-            Ordering::Acquire,
-        );
+    fn record_failure(&self, failure: ProcessorFailure) {
+        lock_unpoisoned(&self.failure).get_or_insert(failure);
     }
 }
 
@@ -1048,30 +1772,31 @@ unsafe extern "C" fn logits_processor_trampoline(
             return;
         };
         PROCESSING.set(Some(state.engine));
-        if state.failure.load(Ordering::Acquire) != PROCESSOR_OK {
+        if lock_unpoisoned(&state.failure).is_some() {
             return;
         }
-        if n_token_ids < 0
-            || vocab_size <= 0
-            || (n_token_ids > 0 && token_ids.is_null())
-            || logits.is_null()
-            || (n_token_ids > 0 && !valid_slice_layout(token_ids, n_token_ids as usize))
-            || !valid_slice_layout(logits, vocab_size as usize)
-        {
-            state.record_failure(PROCESSOR_INVALID_INPUT);
+        let (Ok(history_len), Ok(vocab_len)) =
+            (usize::try_from(n_token_ids), usize::try_from(vocab_size))
+        else {
+            state.record_failure(ProcessorFailure::InvalidInput);
+            return;
+        };
+        if (history_len != 0 && token_ids.is_null()) || (vocab_len != 0 && logits.is_null()) {
+            state.record_failure(ProcessorFailure::InvalidInput);
             return;
         }
-
-        let tokens = if n_token_ids == 0 {
+        let tokens = if history_len == 0 {
             &[]
         } else {
-            // SAFETY: the native callback contract lends this aligned token slice for
-            // this invocation, and the validated length fits Rust slice bounds.
-            unsafe { slice::from_raw_parts(token_ids, n_token_ids as usize) }
+            // SAFETY: native lends this history for the invocation.
+            unsafe { slice::from_raw_parts(token_ids, history_len) }
         };
-        // SAFETY: the native callback contract lends this aligned, uniquely mutable
-        // logits row for this invocation, and the validated length fits slice bounds.
-        let logits = unsafe { slice::from_raw_parts_mut(logits, vocab_size as usize) };
+        let logits = if vocab_len == 0 {
+            &mut []
+        } else {
+            // SAFETY: native lends a uniquely mutable logits row for the invocation.
+            unsafe { slice::from_raw_parts_mut(logits, vocab_len) }
+        };
         let callback = state.callback.0.as_ref().expect("live processor");
         let result = catch_unwind(AssertUnwindSafe(|| callback(tokens, logits)));
         // Native top-k/top-p use C++ ordering algorithms. NaN breaks strict
@@ -1082,18 +1807,12 @@ unsafe extern "C" fn logits_processor_trampoline(
             }
         }
         if let Err(payload) = result {
-            state.record_failure(PROCESSOR_PANICKED);
+            state.record_failure(ProcessorFailure::Panicked);
             crate::request::defer_drop(payload);
         }
     })) {
         crate::request::defer_drop(payload);
     }
-}
-
-fn valid_slice_layout<T>(pointer: *const T, length: usize) -> bool {
-    !pointer.is_null()
-        && (pointer as usize) % align_of::<T>() == 0
-        && length <= (isize::MAX as usize) / size_of::<T>()
 }
 
 fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -1166,11 +1885,15 @@ mod tests {
                 row.as_mut_ptr(),
                 i32::try_from(row.len()).unwrap(),
                 ptr::without_provenance_mut(id),
-            )
+            );
         };
     }
 
     #[test]
+    #[allow(
+        clippy::float_cmp,
+        reason = "the trampoline must preserve exact logits and write negative infinity"
+    )]
     fn masks_nan_and_rejects_same_engine_reentry() {
         let registration = register(|tokens, row| {
             assert_eq!(tokens, &[3, 5]);
@@ -1194,6 +1917,10 @@ mod tests {
     }
 
     #[test]
+    #[allow(
+        clippy::float_cmp,
+        reason = "the trampoline must preserve exact logits and write negative infinity"
+    )]
     fn masks_nan_on_panic_and_skips_failed_or_stale_processors() {
         let registration = register(|_, row| {
             row[0] = f32::NAN;

@@ -245,7 +245,7 @@ fn qwen_pretokenized_hello_matches_text_input_and_truncates() {
         let params = SamplingParams::greedy().with_max_tokens(4);
         let full = engine.complete_tokens(&[9707], &params, 8, true).unwrap();
         assert_eq!(full.token_ids.len(), 4);
-        assert!(!full.truncated);
+        assert_eq!(full.truncated, Some(false));
         assert_eq!(
             full.completion.unwrap(),
             engine.complete("Hello", &params).unwrap()
@@ -253,6 +253,9 @@ fn qwen_pretokenized_hello_matches_text_input_and_truncates() {
         let short = engine.complete_tokens(&[9707], &params, 2, false).unwrap();
         assert_eq!(short.token_ids, full.token_ids[..2]);
         assert!(short.completion.is_none());
-        assert!(short.truncated);
+        assert_eq!(short.truncated, None);
+        let short_with_metadata = engine.complete_tokens(&[9707], &params, 2, true).unwrap();
+        assert_eq!(short_with_metadata.token_ids, short.token_ids);
+        assert_eq!(short_with_metadata.truncated, Some(true));
     });
 }

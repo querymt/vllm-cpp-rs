@@ -24,7 +24,7 @@ impl TinyModel {
                 std::env::temp_dir().join(format!("vllm-cpp-tiny-{}-{id}", std::process::id()));
             match fs::create_dir(&path) {
                 Ok(()) => break Self(path),
-                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(err) => return Err(err),
             }
         };

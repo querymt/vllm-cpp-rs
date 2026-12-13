@@ -43,7 +43,9 @@ impl Args {
             }
             return Ok(model.resolve()?);
         }
-        Ok(self.model.clone().expect("clap requires a model source"))
+        self.model
+            .clone()
+            .ok_or_else(|| "missing model source".into())
     }
 }
 

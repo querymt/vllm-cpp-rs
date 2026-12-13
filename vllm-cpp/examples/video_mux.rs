@@ -42,11 +42,11 @@ fn main() -> Result<(), Box<dyn Error>> {
         params = params.with_crf(crf);
     }
 
-    let argv = compose_video_mux_argv(&params)?;
+    let command = compose_video_mux_argv(&params)?;
     // Debug formatting preserves argument boundaries, including spaces in paths.
-    println!("{argv:?}");
+    println!("{command:?}");
     if args.run {
-        let (program, arguments) = argv.split_first().ok_or("missing ffmpeg executable")?;
+        let (program, arguments) = command.split_first().ok_or("missing ffmpeg executable")?;
         let status = Command::new(program).args(arguments).status()?;
         if !status.success() {
             return Err(format!("ffmpeg exited with {status}").into());

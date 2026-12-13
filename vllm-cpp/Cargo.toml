@@ -11,6 +11,9 @@ documentation = "https://docs.rs/vllm-cpp"
 keywords = ["llm", "inference", "vllm", "vllm-cpp", "machine-learning"]
 categories = ["api-bindings", "science"]
 
+[lints]
+workspace = true
+
 [features]
 default = ["bundled", "hf"]
 hf = ["dep:hf-hub", "dep:serde_json"]

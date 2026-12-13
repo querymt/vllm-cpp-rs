@@ -272,7 +272,7 @@ fn request_outcomes_are_stable_after_wait() {
     for (stop, expect) in [
         (None, RequestOutcome::Completed),
         (Some(false), RequestOutcome::StoppedByCallback),
-        (Some(true), RequestOutcome::StoppedByCallback),
+        (Some(true), RequestOutcome::Completed),
     ] {
         let (params, mut release) = if stop == Some(false) {
             let (params, release) = pause_before_terminal();
@@ -320,13 +320,13 @@ fn dropping_a_live_request_cancels_and_joins_delivery() {
         .unwrap();
     let finished = live.recv().unwrap();
     let was_done = request.is_done();
-    let dropper = thread::spawn(move || {
+    let worker = thread::spawn(move || {
         drop(request);
         thread::current().id()
     });
     drop(release);
     drop(resume_decode);
-    let drop_thread = dropper.join().unwrap();
+    let drop_thread = worker.join().unwrap();
     assert!(!finished);
     assert!(!was_done);
     assert_eq!(dropped.try_recv().unwrap(), drop_thread);

@@ -1,3 +1,5 @@
+//! Verifies that every ABI symbol links with the expected signature.
+
 use std::collections::BTreeSet;
 #[cfg(feature = "bundled")]
 use std::ffi::CString;
@@ -90,7 +92,7 @@ fn reports_target_identity_and_handles_invalid_model_path() {
     let mut params = unsafe { ffi::vllm_model_params_default() };
     params.model_path = c"/nonexistent/vllm-cpp-rs-sys-model".as_ptr();
     let mut engine = std::ptr::null_mut();
-    let status = unsafe { ffi::vllm_engine_load(&params, &mut engine) };
+    let status = unsafe { ffi::vllm_engine_load(&raw const params, &raw mut engine) };
 
     assert_eq!(status, ffi::vllm_status_VLLM_ERR_MODEL_LOAD);
     assert!(engine.is_null());
@@ -109,7 +111,8 @@ fn bundled_server_entry_point_reports_the_server_off_stub() {
         .iter_mut()
         .map(|argument| argument.as_ptr().cast_mut())
         .collect::<Vec<_>>();
-    let status = unsafe { ffi::vllm_server_main(argv.len() as i32, argv.as_mut_ptr()) };
+    let status =
+        unsafe { ffi::vllm_server_main(i32::try_from(argv.len()).unwrap(), argv.as_mut_ptr()) };
     assert_eq!(status, 1);
     let error = unsafe { CStr::from_ptr(ffi::vllm_last_error()) };
     assert_eq!(

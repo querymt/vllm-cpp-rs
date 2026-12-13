@@ -45,7 +45,9 @@ impl Args {
             }
             return Ok(model.resolve()?);
         }
-        Ok(self.model.clone().expect("clap requires a model source"))
+        self.model
+            .clone()
+            .ok_or_else(|| "missing model source".into())
     }
 }
 
@@ -58,7 +60,7 @@ fn dot(a: &[f32], b: &[f32]) -> f64 {
 
 fn main() -> Result<(), Box<dyn Error>> {
     let args = Args::parse();
-    let mut engine = EmbeddingEngine::load(args.model_path()?)?;
+    let engine = EmbeddingEngine::load(args.model_path()?)?;
     let result = engine.embed(&args.texts)?;
     println!(
         "{} embeddings x {} dimensions",

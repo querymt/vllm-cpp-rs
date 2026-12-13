@@ -8,20 +8,25 @@ use crate::error::Error;
 /// Controls whether native streaming continues after a callback.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StreamControl {
+    /// Continue native streaming.
     Continue,
+    /// Stop native streaming before completion.
     Stop,
 }
 
 /// One copied streaming delta.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct StreamEvent {
+    /// Incremental text (or JSON for a chat stream).
     pub delta: String,
+    /// Whether this is the terminal event.
     pub finished: bool,
 }
 
 /// How a successful blocking stream ended.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct StreamOutcome {
+    /// Whether the callback stopped the stream before completion.
     pub stopped_by_callback: bool,
 }
 
@@ -78,21 +83,14 @@ where
     // SAFETY: callers pass a stable pointer to CallbackState<F> and the native
     // blocking function cannot retain it after returning.
     let state = unsafe { &mut *user_data.cast::<CallbackState<'_, F>>() };
-    if delta_text.is_null() {
+    // SAFETY: vllm.cpp promises a borrowed NUL-terminated string for the callback.
+    let delta = if let Ok(delta) = unsafe { CStr::from_ptr(delta_text) }.to_str() {
+        delta.to_owned()
+    } else {
         state.error = Some(Error::InvalidUtf8 {
             field: "stream delta",
         });
         return false;
-    }
-    // SAFETY: vllm.cpp promises a borrowed NUL-terminated string for the callback.
-    let delta = match unsafe { CStr::from_ptr(delta_text) }.to_str() {
-        Ok(delta) => delta.to_owned(),
-        Err(_) => {
-            state.error = Some(Error::InvalidUtf8 {
-                field: "stream delta",
-            });
-            return false;
-        }
     };
     let event = StreamEvent { delta, finished };
     match catch_unwind(AssertUnwindSafe(|| (state.callback)(event))) {

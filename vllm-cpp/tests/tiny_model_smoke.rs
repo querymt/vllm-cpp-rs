@@ -22,7 +22,7 @@ fn native_pretokenized_completion() {
         model_params.max_num_seqs = 4;
         model_params.max_num_batched_tokens = 128;
         let mut engine = ptr::null_mut();
-        let status = sys::vllm_engine_load(&model_params, &mut engine);
+        let status = sys::vllm_engine_load(&raw const model_params, &raw mut engine);
         assert_eq!(status, sys::vllm_status_VLLM_OK);
         assert!(!engine.is_null());
 
@@ -42,14 +42,14 @@ fn native_pretokenized_completion() {
             engine,
             prompt.as_ptr(),
             2,
-            &params,
+            &raw const params,
             tokens.as_mut_ptr(),
             3,
-            &mut count,
-            &mut out,
+            &raw mut count,
+            &raw mut out,
         );
         let text = (!out.text.is_null()).then(|| CStr::from_ptr(out.text).to_owned());
-        sys::vllm_completion_free(&mut out);
+        sys::vllm_completion_free(&raw mut out);
         sys::vllm_engine_free(engine);
         (status, tokens, count, text)
     };

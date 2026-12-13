@@ -1,23 +1,97 @@
+//! Model-free checks of the public types and conversion boundary.
+
 use std::ffi::OsString;
 
 use static_assertions::{assert_impl_all, assert_not_impl_any};
 use vllm_cpp::{
     compose_video_mux_argv, EmbeddingEngine, Engine, Error, ModelParams, Request, SamplingParams,
-    StructuredOutput, TranscriptionEngine, VideoEngine, VideoModelParams, VideoMuxParams,
-    VideoParams,
+    SchedulerPolicy, StructuredOutput, TranscriptionEngine, TranscriptionInput,
+    TranscriptionParams, VideoEngine, VideoModelParams, VideoMuxParams, VideoParams,
+    VideoPartition,
 };
 
 assert_impl_all!(Engine: Send, Sync, Clone);
 assert_impl_all!(Request: Send);
 assert_not_impl_any!(Request: Sync, Clone);
-assert_not_impl_any!(TranscriptionEngine: Send, Sync, Clone);
-assert_not_impl_any!(EmbeddingEngine: Send, Sync, Clone);
-assert_not_impl_any!(VideoEngine: Send, Sync, Clone);
+assert_impl_all!(TranscriptionEngine: Send);
+assert_not_impl_any!(TranscriptionEngine: Sync, Clone);
+assert_impl_all!(EmbeddingEngine: Send, Sync);
+assert_not_impl_any!(EmbeddingEngine: Clone);
+assert_impl_all!(VideoEngine: Send, Sync);
+assert_not_impl_any!(VideoEngine: Clone);
 assert_impl_all!(SamplingParams: Clone, Send, Sync);
 assert_impl_all!(ModelParams: Clone, Send, Sync);
 assert_impl_all!(VideoModelParams: Clone, Send, Sync);
 assert_impl_all!(VideoParams: Clone, Send, Sync);
 assert_impl_all!(VideoMuxParams: Clone, Send, Sync);
+
+#[test]
+fn parameter_getters_reflect_owned_settings() -> Result<(), Error> {
+    let original = ModelParams::default().with_model_path("original")?;
+    let copy = original
+        .clone()
+        .with_model_path("copy")?
+        .with_scheduler(SchedulerPolicy::LongestPrefixMatch);
+    assert_eq!(
+        original.model_path(),
+        Some(std::path::Path::new("original"))
+    );
+    assert_eq!(copy.model_path(), Some(std::path::Path::new("copy")));
+    assert_eq!(copy.scheduler(), Some(SchedulerPolicy::LongestPrefixMatch));
+
+    let sampling = SamplingParams::default()
+        .with_stop(String::from("stop"))?
+        .with_seed(Some(9))
+        .with_structured_output(StructuredOutput::Regex("a+".into()))?;
+    assert!(sampling.stop().eq(["stop"]));
+    assert_eq!(sampling.seed(), Some(9));
+    assert_eq!(
+        sampling.structured_output(),
+        Some(StructuredOutput::Regex("a+".into()))
+    );
+    assert_eq!(
+        VideoParams::default()
+            .with_dimensions(256, 512)
+            .dimensions(),
+        (256, 512)
+    );
+    assert_eq!(
+        VideoModelParams::default()
+            .with_partition(VideoPartition::Ref2va)
+            .partition(),
+        Some(VideoPartition::Ref2va)
+    );
+
+    let samples = [0.125];
+    let params = TranscriptionParams::default().with_input(TranscriptionInput::Pcm {
+        samples: &samples,
+        sample_rate: 16_000,
+    })?;
+    assert!(
+        matches!(params.input(), Some(TranscriptionInput::Pcm { samples: pcm, sample_rate: 16_000 }) if std::ptr::eq(pcm, samples.as_slice()))
+    );
+    let debug = format!("{params:?}");
+    assert!(!debug.contains("0x") && !debug.contains("0.125"));
+    Ok(())
+}
+
+#[cfg(feature = "hf")]
+#[test]
+fn hub_error_converts_and_is_preserved_as_source() {
+    use std::error::Error as _;
+    use vllm_cpp::{HuggingFaceError, HuggingFaceModel};
+
+    fn load(model: &HuggingFaceModel) -> Result<Engine, Error> {
+        Engine::load(model.resolve()?)
+    }
+    let error = load(&HuggingFaceModel::gguf("owner/model", "../bad.gguf")).unwrap_err();
+    assert!(matches!(
+        error
+            .source()
+            .and_then(|e| e.downcast_ref::<HuggingFaceError>()),
+        Some(HuggingFaceError::InvalidInput { .. })
+    ));
+}
 
 #[test]
 fn native_errors_keep_their_status_and_message() {

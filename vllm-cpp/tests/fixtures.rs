@@ -28,7 +28,7 @@ fn cpu_model(path: &Path) -> ModelParams {
 
 #[test]
 fn embedding_batch_rows_match_each_input_in_order() {
-    let mut engine =
+    let engine =
         EmbeddingEngine::load_with_params(&cpu_model(&fixture("llama_embed_e2e"))).unwrap();
     let texts = ["the quick brown fox", "the lazy dog"];
     let batch = engine.embed(texts).unwrap();
@@ -92,7 +92,7 @@ fn parakeet_transcribes_wav_and_pcm_but_rejects_the_wrong_task() {
         wrong.transcribe(&wav(&path)),
         Err(Error::InvalidArgument { .. })
     ));
-    let mut wrong = EmbeddingEngine::load_with_params(&cpu_model(&root.join("ctc"))).unwrap();
+    let wrong = EmbeddingEngine::load_with_params(&cpu_model(&root.join("ctc"))).unwrap();
     assert!(matches!(
         wrong.embed(["test"]),
         Err(Error::InvalidArgument { .. })

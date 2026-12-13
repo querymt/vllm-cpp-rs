@@ -10,7 +10,7 @@ use vllm_cpp::{VideoDevice, VideoEngine, VideoModelParams, VideoParams, VideoPar
 #[command(about = "Generate MiniMax-H3 video and audio from local checkpoints")]
 #[command(group(ArgGroup::new("conditioning").required(true).args(["encoder", "prompt_embeds"])))]
 struct Args {
-    /// Local DiT weights (GGUF, safetensors, or a shard directory).
+    /// Local `DiT` weights (GGUF, safetensors, or a shard directory).
     #[arg(long)]
     dit: PathBuf,
     #[arg(long, requires = "prompt")]
@@ -138,7 +138,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         params = params.with_noise_augmentation(value);
     }
 
-    let mut engine = VideoEngine::load(&model)?;
+    let engine = VideoEngine::load(&model)?;
     // Refuse existing paths, including symlinks, so old artifacts cannot be overwritten.
     std::fs::create_dir(&args.output_dir)?;
     let result = engine.generate(&params)?;

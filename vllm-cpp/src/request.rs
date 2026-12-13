@@ -25,9 +25,7 @@ use crate::params::{
 pub enum RequestOutcome {
     /// Native generation delivered its terminal callback.
     Completed,
-    /// The Rust callback returned [`StreamControl::Stop`].
-    ///
-    /// ABI 17 treats this as an explicit stop even for the terminal event.
+    /// The Rust callback returned [`StreamControl::Stop`] before the terminal event.
     StoppedByCallback,
     /// Rust requested cancellation before completion was observable.
     Cancelled,
@@ -70,6 +68,9 @@ impl Engine {
     /// The callback runs on a native delivery thread and receives an owned UTF-8
     /// copy of each delta. A callback panic is contained and later reported by
     /// [`Request::wait`] as [`Error::CallbackPanicked`].
+    ///
+    /// # Errors
+    /// Returns an error if input conversion, registration, or native submission fails.
     pub fn submit<F>(
         &self,
         prompt: &str,
@@ -92,16 +93,15 @@ impl Engine {
             ffi::vllm_request_submit(
                 self.inner.raw.as_ptr(),
                 prompt.as_ptr(),
-                &raw_params,
+                &raw const raw_params,
                 Some(async_callback_trampoline),
                 Arc::as_ptr(&callback).cast_mut().cast(),
-                &mut output,
+                &raw mut output,
             )
         };
         status_result(status)?;
-        let raw = NonNull::new(output).ok_or_else(|| Error::Runtime {
-            message: "vllm_request_submit succeeded without a request handle".to_owned(),
-        })?;
+        // SAFETY: VLLM_OK publishes the live request handle.
+        let raw = unsafe { NonNull::new_unchecked(output) };
         Ok(Request {
             owners: Some(RequestOwners {
                 raw,
@@ -128,7 +128,10 @@ impl Request {
     /// changed native state, so [`wait`](Self::wait) returns
     /// [`RequestOutcome::Cancelled`] when cancellation succeeded after a false
     /// completion probe and no terminal callback was subsequently observed. A
-    /// terminal callback wins that race unless it stops or panics.
+    /// terminal callback wins that race unless the callback panics.
+    ///
+    /// # Errors
+    /// Returns an error if native cancellation fails.
     pub fn cancel(&mut self) -> Result<(), Error> {
         let was_done = self.is_done();
         // SAFETY: mutable access serializes safe lifecycle calls and raw is live.
@@ -142,6 +145,9 @@ impl Request {
     ///
     /// Calling this from this request's own callback returns
     /// [`Error::RequestCallbackThread`] without entering native code.
+    ///
+    /// # Errors
+    /// Returns an error for callback failure, self-wait, or a native request failure.
     pub fn wait(&mut self) -> Result<RequestOutcome, Error> {
         check_blocking(self.owners().engine.raw.as_ptr().addr(), "wait")?;
         if self.owners().callback.is_delivery_thread() {
@@ -178,6 +184,9 @@ impl Request {
     /// Returns `None` while the request is running or when it completed without
     /// a native diagnostic. Callback panics are reported by [`wait`](Self::wait)
     /// rather than through this native string.
+    ///
+    /// # Errors
+    /// Returns an error if the diagnostic is not valid UTF-8.
     pub fn native_error(&self) -> Result<Option<String>, Error> {
         if !self.is_done() {
             return Ok(None);
@@ -185,11 +194,6 @@ impl Request {
         // SAFETY: done has acquired native publication of the request-owned error
         // string, and raw remains live for this copy.
         let pointer = unsafe { ffi::vllm_request_error(self.owners().raw.as_ptr()) };
-        if pointer.is_null() {
-            return Err(Error::Runtime {
-                message: "vllm_request_error returned a null pointer".to_owned(),
-            });
-        }
         // SAFETY: the C contract promises a NUL-terminated string valid until
         // request_free; this method copies it before returning.
         let error = unsafe { CStr::from_ptr(pointer) }
@@ -300,7 +304,7 @@ impl AsyncCallbackState {
         match result {
             Ok(StreamControl::Continue) => true,
             Ok(StreamControl::Stop) => {
-                outcome.stopped = true;
+                outcome.stopped |= !finished;
                 false
             }
             Err(payload) => {
@@ -341,21 +345,14 @@ unsafe extern "C" fn async_callback_trampoline(
     // which joins delivery. All mutations use interior synchronization.
     let state = unsafe { &*user_data.cast::<AsyncCallbackState>() };
     state.record_delivery_thread();
-    if delta_text.is_null() {
+    // SAFETY: native code lends a NUL-terminated string for this invocation.
+    let delta = if let Ok(delta) = unsafe { CStr::from_ptr(delta_text) }.to_str() {
+        delta.to_owned()
+    } else {
         state.record_error(Error::InvalidUtf8 {
             field: "stream delta",
         });
         return false;
-    }
-    // SAFETY: native code lends a NUL-terminated string for this invocation.
-    let delta = match unsafe { CStr::from_ptr(delta_text) }.to_str() {
-        Ok(delta) => delta.to_owned(),
-        Err(_) => {
-            state.record_error(Error::InvalidUtf8 {
-                field: "stream delta",
-            });
-            return false;
-        }
     };
     let event = StreamEvent { delta, finished };
     let result = catch_unwind(AssertUnwindSafe(|| {

@@ -3,12 +3,20 @@
 //! Clones share a thread-safe engine. Each request retains it through callback
 //! teardown and may move between threads, but cannot be shared concurrently.
 //!
-//! [`TranscriptionEngine`], [`EmbeddingEngine`] and [`VideoEngine`] are thread-local.
+//! [`EmbeddingEngine`] and [`VideoEngine`] can be shared across threads. A
+//! [`TranscriptionEngine`] can move between threads but requires exclusive access.
 //! Video generation can create directories and overwrite PPM frames and WAV audio,
 //! leaving partial or stale files. It returns ffmpeg arguments, not an MP4.
 //!
 //! # Known limitations (0.0.2)
 //!
+//! - Keep prompts within the effective `max_model_len`. In native v0.0.2 an
+//!   overlong prompt can cause a heap buffer overflow, for both text and
+//!   pre-tokenized input and even when using the default context. Upstream
+//!   fixed this after v0.0.2; these bindings do not check prompt length.
+//! - Vulkan embeddings fail. `cuda-cutlass` may give different results when
+//!   batching; native CUDA BF16 cuBLASLt tests miss tolerance and greedy output
+//!   can differ from CPU.
 //! - Native async scheduling supplies empty token history to
 //!   [`SamplingParams::with_logits_processor`].
 //! - Native parameter defaults panic on an ABI mismatch. Path-based loaders
@@ -44,6 +52,10 @@ pub use request::{Request, RequestOutcome};
 
 /// Returns the compile-time C ABI expected by this crate.
 #[must_use]
+#[allow(
+    clippy::cast_possible_wrap,
+    reason = "the generated C ABI constant is 17"
+)]
 pub const fn expected_abi_version() -> i32 {
     vllm_cpp_sys::VLLM_ABI_VERSION as i32
 }
@@ -62,14 +74,12 @@ pub fn abi_version() -> i32 {
 ///
 /// This diagnostic does not replace [`abi_version`]: callers must still use the
 /// numeric ABI for compatibility decisions.
+///
+/// # Errors
+/// Returns an error if the library version cannot be read as UTF-8.
 pub fn version() -> Result<String, Error> {
     // SAFETY: the base ABI returns a borrowed, process-lifetime C string.
     let pointer = unsafe { vllm_cpp_sys::vllm_version() };
-    if pointer.is_null() {
-        return Err(Error::Runtime {
-            message: "vllm_version returned a null pointer".to_owned(),
-        });
-    }
     // SAFETY: the native contract returns a live NUL-terminated string.
     unsafe { std::ffi::CStr::from_ptr(pointer) }
         .to_str()

@@ -97,7 +97,9 @@ impl Cli {
             }
             return Ok(model.resolve()?);
         }
-        Ok(self.model.clone().expect("clap requires a model source"))
+        self.model
+            .clone()
+            .ok_or_else(|| "missing model source".into())
     }
 
     fn completion_params(&self, schema: Option<&Value>) -> Result<SamplingParams> {
@@ -109,7 +111,7 @@ impl Cli {
             .with_top_k(s.top_k)
             .with_min_p(s.min_p)
             .with_repetition_penalty(s.repetition_penalty)
-            .with_seed(s.seed.map(|seed| seed as u64));
+            .with_seed(s.seed.map(|seed| u64::from_ne_bytes(seed.to_ne_bytes())));
         for stop in &s.stop {
             params = params.with_stop(stop)?;
         }

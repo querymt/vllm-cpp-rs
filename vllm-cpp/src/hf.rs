@@ -127,8 +127,14 @@ impl HuggingFaceModel {
     }
 
     /// Returns a cached GGUF file or the snapshot directory for a local load.
-    /// Offline mode uses any cached optional files and leaves shard completeness
-    /// checks to the native loader.
+    /// Offline mode uses cached optional files and requires all indexed shards.
+    ///
+    /// # Errors
+    /// Returns an error for invalid identifiers, missing files, or a failed Hub or cache operation.
+    #[allow(
+        clippy::case_sensitive_file_extension_comparisons,
+        reason = "Hub filenames use the literal .gguf suffix"
+    )]
     pub fn resolve(&self) -> Result<PathBuf, HuggingFaceError> {
         validate_path(&self.repo_id)?;
         validate_path(&self.revision)?;
@@ -145,8 +151,7 @@ impl HuggingFaceModel {
         let cache = self
             .cache_dir
             .clone()
-            .map(Cache::new)
-            .unwrap_or_else(Cache::from_env);
+            .map_or_else(Cache::from_env, Cache::new);
         let repo =
             Repo::with_revision(self.repo_id.clone(), RepoType::Model, self.revision.clone());
         let cached = cache.repo(repo.clone());
@@ -160,10 +165,14 @@ impl HuggingFaceModel {
             let dir = path
                 .parent()
                 .ok_or_else(|| incomplete("missing snapshot directory"))?;
-            if !dir.join(TOKENIZER).is_file()
-                || !(dir.join(SAFETENSORS).is_file() || dir.join(SAFETENSORS_INDEX).is_file())
-            {
-                return Err(incomplete("missing tokenizer or weights"));
+            require_file(dir, TOKENIZER)?;
+            let index = dir.join(SAFETENSORS_INDEX);
+            if index.is_file() {
+                for name in read_index(&index)? {
+                    require_file(dir, &name)?;
+                }
+            } else {
+                require_file(dir, SAFETENSORS)?;
             }
             return Ok(dir.to_owned());
         }
@@ -176,57 +185,81 @@ impl HuggingFaceModel {
         }) {
             builder = builder.with_token(Some(token));
         }
-        let api = builder.build().map_err(hub)?;
-        let requested = api.repo(repo);
-        if file != CONFIG {
-            return requested.get(file).map_err(hub);
-        }
-
-        // Resolve mutable revisions once so the downloads cannot straddle a
-        // branch update. Let hf-hub manage blobs, links and cache hits.
-        let info = requested.info().map_err(hub)?;
+        let context = |operation: &str, error: &dyn fmt::Display| HuggingFaceError::Hub {
+            message: format!("{}@{}: {operation}: {error}", self.repo_id, self.revision),
+        };
+        let api = builder
+            .build()
+            .map_err(|error| context("build client", &error))?;
+        // Resolve mutable revisions once, even when the file is already cached.
+        let info = api
+            .repo(repo)
+            .info()
+            .map_err(|error| context("resolve revision", &error))?;
         validate_path(&info.sha)?;
         let pinned = api.repo(Repo::with_revision(
             self.repo_id.clone(),
             RepoType::Model,
             info.sha.clone(),
         ));
-        let names: Vec<_> = info.siblings.iter().map(|s| s.rfilename.as_str()).collect();
-        let weights = if names.contains(&SAFETENSORS_INDEX) {
-            let index = pinned.get(SAFETENSORS_INDEX).map_err(hub)?;
-            let contents = std::fs::read(&index).map_err(|error| HuggingFaceError::Io {
-                message: format!("{}: {error}", index.display()),
-            })?;
-            indexed_shards(&contents, &names)?
-        } else if names.contains(&SAFETENSORS) {
-            vec![SAFETENSORS.to_owned()]
-        } else {
-            return Err(incomplete("no safetensors weights or index"));
-        };
-        let config = pinned.get(CONFIG).map_err(hub)?;
-        pinned.get(TOKENIZER).map_err(hub)?;
-        for name in OPTIONAL_FILES {
-            if names.contains(&name) {
-                pinned.get(name).map_err(hub)?;
+        let get = |name: &str| pinned.get(name).map_err(|error| context(name, &error));
+        let path = get(file)?;
+        if file == CONFIG {
+            let names: BTreeSet<_> = info.siblings.iter().map(|s| s.rfilename.as_str()).collect();
+            get(TOKENIZER)?;
+            for name in OPTIONAL_FILES {
+                if names.contains(name) {
+                    get(name)?;
+                }
             }
-        }
-        for name in weights {
-            pinned.get(&name).map_err(hub)?;
+            if names.contains(SAFETENSORS_INDEX) {
+                for name in read_index(&get(SAFETENSORS_INDEX)?)? {
+                    if !names.contains(name.as_str()) {
+                        return Err(missing_file(&name));
+                    }
+                    get(&name)?;
+                }
+            } else if names.contains(SAFETENSORS) {
+                get(SAFETENSORS)?;
+            } else {
+                return Err(incomplete("no safetensors weights or index"));
+            }
         }
         cached
             .create_ref(&info.sha)
             .map_err(|e| HuggingFaceError::Io {
-                message: e.to_string(),
+                message: format!("{}@{}: update cache ref: {e}", self.repo_id, self.revision),
             })?;
-        config
-            .parent()
+        if file != CONFIG {
+            return Ok(path);
+        }
+        path.parent()
             .map(ToOwned::to_owned)
             .ok_or_else(|| incomplete("missing snapshot directory"))
     }
 }
 
+fn missing_file(name: &str) -> HuggingFaceError {
+    incomplete(format!("missing {name}"))
+}
+
+fn require_file(dir: &std::path::Path, name: &str) -> Result<(), HuggingFaceError> {
+    if dir.join(name).is_file() {
+        Ok(())
+    } else {
+        Err(missing_file(name))
+    }
+}
+
+fn read_index(path: &std::path::Path) -> Result<Vec<String>, HuggingFaceError> {
+    let contents = std::fs::read(path).map_err(|error| HuggingFaceError::Io {
+        message: format!("{}: {error}", path.display()),
+    })?;
+    indexed_shards(&contents)
+}
+
 // Native opens every root .safetensors file, including alternate weights.
-fn indexed_shards(index: &[u8], siblings: &[&str]) -> Result<Vec<String>, HuggingFaceError> {
+fn indexed_shards(index: &[u8]) -> Result<Vec<String>, HuggingFaceError> {
     let index: serde_json::Value = serde_json::from_slice(index)
         .map_err(|error| incomplete(format!("invalid {SAFETENSORS_INDEX}: {error}")))?;
     let weights = index["weight_map"]
@@ -249,9 +282,6 @@ fn indexed_shards(index: &[u8], siblings: &[&str]) -> Result<Vec<String>, Huggin
         validate_path(name)?;
         if !name.ends_with(".safetensors") || name.contains('/') {
             return Err(invalid("expected a root safetensors shard filename"));
-        }
-        if !siblings.contains(&name) {
-            return Err(incomplete(format!("indexed shard is missing: {name}")));
         }
     }
     Ok(files.into_iter().map(str::to_owned).collect())
@@ -301,54 +331,89 @@ fn incomplete(message: impl Into<String>) -> HuggingFaceError {
     }
 }
 
-fn hub(error: impl fmt::Display) -> HuggingFaceError {
-    HuggingFaceError::Hub {
-        message: error.to_string(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn rejects_cache_traversal_before_lookup() {
-        for path in ["../escape", "/absolute", "a/../b", "a\\b"] {
+        for path in [
+            "../escape.gguf",
+            "/absolute.gguf",
+            "a/../b.gguf",
+            "a\\b.gguf",
+        ] {
             assert!(matches!(
                 HuggingFaceModel::gguf("owner/model", path)
                     .offline(true)
                     .resolve(),
                 Err(HuggingFaceError::InvalidInput { .. })
             ));
-            assert!(HuggingFaceModel::safetensors("owner/model")
-                .revision(path)
-                .offline(true)
-                .resolve()
-                .is_err());
+            assert!(matches!(
+                HuggingFaceModel::safetensors("owner/model")
+                    .revision(path)
+                    .offline(true)
+                    .resolve(),
+                Err(HuggingFaceError::InvalidInput { .. })
+            ));
         }
+    }
+
+    #[test]
+    fn offline_snapshot_requires_every_indexed_shard() {
+        struct CacheRoot(PathBuf);
+        impl Drop for CacheRoot {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("vllm-hf-{}-{nonce}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let cache = CacheRoot(root);
+        let model = HuggingFaceModel::safetensors("owner/model")
+            .cache_dir(cache.0.clone())
+            .offline(true);
+        let dir = cache.0.join("models--owner--model/snapshots/pinned");
+        std::fs::create_dir_all(&dir).unwrap();
+        Cache::new(cache.0.clone())
+            .model("owner/model".into())
+            .create_ref("pinned")
+            .unwrap();
+        for file in [CONFIG, TOKENIZER, SAFETENSORS] {
+            std::fs::write(dir.join(file), "").unwrap();
+        }
+        std::fs::write(
+            dir.join(SAFETENSORS_INDEX),
+            br#"{"weight_map":{"a":"part-2.safetensors","b":"part-1.safetensors"}}"#,
+        )
+        .unwrap();
+        for shard in ["part-1.safetensors", "part-2.safetensors"] {
+            let error = model.resolve().unwrap_err();
+            assert!(
+                matches!(error, HuggingFaceError::Incomplete { message } if message.contains(shard))
+            );
+            std::fs::write(dir.join(shard), "").unwrap();
+        }
+        assert_eq!(model.resolve().unwrap(), dir);
     }
 
     #[test]
     fn selects_only_unique_indexed_shards() {
         let index = br#"{"weight_map":{"a":"part-2.safetensors","b":"part-1.safetensors","c":"part-1.safetensors"}}"#;
-        let siblings = [
-            SAFETENSORS_INDEX,
-            SAFETENSORS,
-            "consolidated.safetensors",
-            "part-1.safetensors",
-            "part-2.safetensors",
-        ];
         assert_eq!(
-            indexed_shards(index, &siblings).unwrap(),
+            indexed_shards(index).unwrap(),
             ["part-1.safetensors", "part-2.safetensors"]
         );
-        assert!(indexed_shards(index, &siblings[..4]).is_err());
     }
 
     #[test]
     fn rejects_invalid_index_entries() {
-        assert!(indexed_shards(br#"{"weight_map":{}}"#, &[]).is_err());
-        assert!(indexed_shards(br#"{"weight_map":{"a":42}}"#, &[]).is_err());
+        assert!(indexed_shards(br#"{"weight_map":{}}"#).is_err());
+        assert!(indexed_shards(br#"{"weight_map":{"a":42}}"#).is_err());
         for name in [
             "../model.safetensors",
             "nested/model.safetensors",
@@ -356,7 +421,7 @@ mod tests {
         ] {
             let index = serde_json::json!({"weight_map": {"a": name}}).to_string();
             assert!(matches!(
-                indexed_shards(index.as_bytes(), &[name]),
+                indexed_shards(index.as_bytes()),
                 Err(HuggingFaceError::InvalidInput { .. })
             ));
         }
