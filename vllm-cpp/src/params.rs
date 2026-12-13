@@ -1423,8 +1423,8 @@ impl SamplingParams {
         Ok(self)
     }
 
-    /// Returns the configured stop.
-    #[must_use]
+    /// Iterates over the stop strings in insertion order.
+    #[must_use = "iterate or collect to read the stop strings"]
     pub fn stop(&self) -> impl ExactSizeIterator<Item = &str> + '_ {
         self.stop.values.iter().map(|value| owned_text(value))
     }
