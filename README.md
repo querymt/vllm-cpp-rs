@@ -41,6 +41,10 @@ CUDA versus 23 tok/s on CPU. The previously reported CUDA teardown crash did not
 
 ### Known limitations (0.0.2)
 
+- Keep text and pre-tokenized prompts within the effective `max_model_len`, including the
+  default context. An overlong prompt can cause a native heap buffer overflow in v0.0.2;
+  upstream fixed it after v0.0.2. The bindings do not add a prompt-length check.
+- Native async scheduling supplies empty token history to logits processors.
 - Vulkan embeddings fail with `ids points outside every Vulkan allocation`.
 - `cuda-cutlass` can produce a different output for one request when batched versus serial.
 - Native CUDA BF16 cuBLASLt matmul tests miss their tolerance; greedy text can differ across

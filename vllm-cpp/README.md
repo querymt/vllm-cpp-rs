@@ -68,6 +68,11 @@ checkpoint instead, filter the test names to match the checkpoint's family.
 
 ## Known limitations (0.0.2)
 
+- Keep text and pre-tokenized prompts within the effective `max_model_len`, even
+  with the default context. An overlong prompt can cause a native heap buffer
+  overflow in v0.0.2, fixed upstream after v0.0.2. The bindings do not check length.
+- Vulkan embeddings fail. `cuda-cutlass` can change output when batching, and
+  native CUDA BF16 cuBLASLt misses its tolerance, so greedy text can differ from CPU.
 - Native async scheduling supplies empty token history to logits processors.
   The C model parameters do not expose an async-scheduling switch.
 - Native parameter `Default` implementations panic on an ABI mismatch.

@@ -31,8 +31,19 @@
 - `Error::RequestCallbackThread` now also covers blocking same-engine re-entry from a
   logits processor. Panics are contained at the C callback boundary.
 
+- Asynchronous terminal `Stop` -> `Completed`, matching blocking streams.
+- `TokenCompletion::truncated: bool` -> `Option<bool>`; native cannot report the
+  total count when `include_completion` is false.
+- Embedding and video engines -> `Send + Sync`, with shared `embed`/`generate`;
+  transcription -> `Send` but not `Sync`.
+- Parameter wrappers now expose getters. Hub errors convert into `Error` with
+  the original `HuggingFaceError` as the source.
+
 ### Known limitations
 
+- Prompts exceeding the effective `max_model_len` can cause a native heap buffer
+  overflow with text, pre-tokenized input, or the default context. Callers must
+  stay within the context limit; upstream fixed this after v0.0.2.
 - Async scheduling supplies empty token history to logits processors. The C model
   parameters have no async-scheduling switch.
 - Native parameter `Default` panics on ABI mismatch; path-only loaders return an error first.

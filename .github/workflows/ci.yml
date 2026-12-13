@@ -26,6 +26,7 @@ env:
   CMAKE_CXX_COMPILER_LAUNCHER: ccache
   CMAKE_CUDA_COMPILER_LAUNCHER: ccache
   VLLM_CPP_CPU_THREADS: '2'
+  CCACHE_DIR: ${{ github.workspace }}/.ccache
 
 jobs:
   lint:
@@ -45,6 +46,17 @@ jobs:
       - run: cargo doc --locked --workspace --features serde --no-deps
         env:
           RUSTDOCFLAGS: '-D warnings'
+
+  msrv:
+    runs-on: ubuntu-24.04
+    env:
+      DOCS_RS: '1'
+    steps:
+      - uses: actions/checkout@v4.4.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@1.85.0
+      - run: cargo check --locked --workspace
 
   bindings:
     runs-on: ubuntu-24.04
@@ -79,7 +91,7 @@ jobs:
       - &native-cache
         uses: Swatinem/rust-cache@v2.9.2
         with:
-          cache-directories: ~/.cache/ccache
+          cache-directories: .ccache
       - name: Run offline tiers A-C, including typed chat
         run: cargo test --locked --workspace --lib --tests --features serde
       - name: Build examples
@@ -98,7 +110,7 @@ jobs:
         uses: Swatinem/rust-cache@v2.9.2
         with:
           key: ${{ matrix.variant }}
-          cache-directories: ~/.cache/ccache
+          cache-directories: .ccache
       - name: Test bundled dynamic linking
         if: matrix.variant == 'bundled-dynamic'
         run: cargo test --locked -p vllm-cpp-sys --tests --features dynamic-link
@@ -109,7 +121,7 @@ jobs:
           cmake -S vllm-cpp-sys/vllm.cpp -B target/native-system \
             -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$prefix" -DCMAKE_INSTALL_LIBDIR=lib \
             -DVLLM_CPP_BUILD_TESTS=OFF -DVLLM_CPP_BUILD_EXAMPLES=OFF \
-            -DVLLM_CPP_SERVER=OFF -DVLLM_CPP_LITERAL_STATIC=OFF \
+            -DVLLM_CPP_SERVER=OFF \
             -DVLLM_CPP_CUDA=OFF -DVLLM_CPP_METAL=OFF -DVLLM_CPP_VULKAN=OFF \
             -DVLLM_CPP_HIP=OFF -DVLLM_CPP_TENSTORRENT=OFF
           cmake --build target/native-system --target install
@@ -153,7 +165,7 @@ jobs:
     runs-on: ubuntu-24.04
     strategy:
       matrix:
-        variant: [cuda, triton-aot]
+        variant: [cuda, cuda-cutlass, triton-aot]
     env:
       VLLM_CPP_CUDA_ARCHITECTURES: '86'
     steps:
@@ -167,6 +179,11 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends cuda-toolkit-13-4
           echo /usr/local/cuda/bin >> "$GITHUB_PATH"
+      - name: Check out CUTLASS v4.6.1
+        if: matrix.variant == 'cuda-cutlass'
+        run: |
+          git clone --depth 1 --branch v4.6.1 https://github.com/NVIDIA/cutlass.git "$RUNNER_TEMP/cutlass"
+          echo "VLLM_CPP_CUTLASS_DIR=$RUNNER_TEMP/cutlass" >> "$GITHUB_ENV"
       - *matrix-cache
       - name: Compile CUDA backend and link test binaries without running them
         env:

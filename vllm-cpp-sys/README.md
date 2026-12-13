@@ -23,9 +23,8 @@ packages include the native sources.
 
 Backend features configure only bundled builds. The bundled build does not
 fetch CUTLASS or regenerate Triton kernels. It builds without the native HTTP
-server, examples, or tests. For non-CUDA bundled builds, `VLLM_CPP_SANITIZE`
-selects an upstream host sanitizer (`address`, `undefined`, `address,undefined`,
-or `thread`).
+server, examples, or tests. For non-CUDA bundled builds with GCC on Linux,
+`VLLM_CPP_SANITIZE` selects `address`, `undefined`, `address,undefined`, or `thread`.
 
 ## Linking
 
@@ -46,6 +45,14 @@ also link their native dependencies.
 
 For either dynamic mode, make the shared library and its dependencies visible
 to the loader when running your application.
+
+## Known limitations (0.0.2)
+
+Keep text and pre-tokenized prompts within the effective `max_model_len`, even
+with the native default context. Overlong prompts can cause a heap buffer
+overflow, fixed upstream after v0.0.2. Native async scheduling passes empty token
+history to logits processors. Vulkan embeddings fail; CUTLASS batching can
+change output, and CUDA BF16 cuBLASLt tests miss their tolerance.
 
 ## License
 
