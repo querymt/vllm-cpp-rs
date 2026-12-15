@@ -54,10 +54,17 @@ SDKs or compilers. Add `dynamic-link` for a bundled shared library. Deployed
 applications need the ROCm runtime and math libraries discoverable by the
 system loader in either link mode.
 
+**Build/link qualification only.** Release C and Rust consumers built, linked,
+and launched with ROCm 7.2.3 in both bundled link modes. Qwen3-0.6B inference on
+`gfx1152` aborted before emitting tokens in both APIs: the tested rocBLAS 7.2.3
+package lacks matching Tensile data. This is a native runtime failure, not a
+Rust divergence. Successful GPU kernel execution, repeated generation results,
+and CPU fallback behavior remain unverified.
+
 Use `Device::Auto` (C `device = 0`) for native accelerator selection. It does
 not require ROCm and may choose CPU. `VT_OP_PROVIDER_STATS=1` reports native
-operations and CPU fallback; a successful model load is not dispatch proof.
-From the repository, this opt-in test checks repeated greedy tokens with a
+operation selection; a successful model load is not dispatch proof. Run this
+opt-in repeatability test only with a ROCm stack that supports your GPU and a
 local Qwen3-0.6B safetensors snapshot:
 
 ```sh
