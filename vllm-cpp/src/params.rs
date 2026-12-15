@@ -161,14 +161,14 @@ pub enum TranscriptionInput<'a> {
     },
 }
 #[cfg(unix)]
-fn path_to_cstring(path: &Path, field: &'static str) -> Result<CString, Error> {
+pub(crate) fn path_to_cstring(path: &Path, field: &'static str) -> Result<CString, Error> {
     use std::os::unix::ffi::OsStrExt;
 
     CString::new(path.as_os_str().as_bytes()).map_err(|_| Error::InteriorNul { field })
 }
 
 #[cfg(not(unix))]
-fn path_to_cstring(path: &Path, field: &'static str) -> Result<CString, Error> {
+pub(crate) fn path_to_cstring(path: &Path, field: &'static str) -> Result<CString, Error> {
     path.to_str()
         .ok_or(Error::PathEncoding)
         .and_then(|value| to_cstring(value, field))
