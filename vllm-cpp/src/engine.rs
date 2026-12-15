@@ -5,6 +5,7 @@ use std::os::raw::c_char;
 use std::path::{Path, PathBuf};
 use std::ptr::{self, NonNull};
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use vllm_cpp_sys as ffi;
@@ -34,9 +35,41 @@ struct EmbeddingTask;
 #[derive(Debug)]
 pub(crate) struct OwnedEngine<Task> {
     pub(crate) raw: NonNull<ffi::vllm_engine>,
+    acceptance_unfenced: AtomicBool,
     _task: PhantomData<Task>,
 }
 pub(crate) type EngineInner = OwnedEngine<TextTask>;
+
+impl EngineInner {
+    // Native abort enqueues work without waiting for the runner.
+    pub(crate) fn mark_acceptance_unfenced(&self) {
+        self.acceptance_unfenced.store(true, Ordering::Relaxed);
+    }
+
+    fn finish_counted_completion(
+        &self,
+        status: ffi::vllm_status,
+        raw: &mut MaybeUninit<ffi::vllm_completion>,
+        processor: Option<&LogitsProcessorRegistration>,
+        params: &SamplingParams,
+    ) -> Result<Completion, Error> {
+        let result = finish_completion(status, raw, processor)
+            .and_then(|result| completion_from_raw(result.0));
+        let fenced = match result
+            .as_ref()
+            .ok()
+            .and_then(|value| value.finish_reason.as_ref())
+        {
+            Some(FinishReason::Length) => true,
+            Some(FinishReason::Stop) => params.stop().len() == 0,
+            _ => false,
+        };
+        if !fenced {
+            self.mark_acceptance_unfenced();
+        }
+        result
+    }
+}
 
 /// A movable owner for blocking native transcription.
 ///
@@ -60,6 +93,17 @@ impl std::fmt::Debug for Engine {
             .field("raw", &self.inner.raw)
             .finish_non_exhaustive()
     }
+}
+
+/// Independent engine-wide totals; these are not per-request statistics.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SpeculativeAcceptance {
+    /// Draft tokens verified by the target.
+    pub drafts_proposed: i64,
+    /// Draft tokens accepted by the target.
+    pub drafts_accepted: i64,
+    /// Request steps that verified at least one draft.
+    pub drafted_request_steps: i64,
 }
 
 /// Why native generation finished.
@@ -211,6 +255,7 @@ impl<Task> OwnedEngine<Task> {
             NonNull::new(output).ok_or_else(|| invalid_native_output("engine", "null handle"))?;
         Ok(Self {
             raw,
+            acceptance_unfenced: AtomicBool::new(false),
             _task: PhantomData,
         })
     }
@@ -238,6 +283,44 @@ unsafe impl Send for OwnedEngine<EmbeddingTask> {}
 unsafe impl Sync for OwnedEngine<EmbeddingTask> {}
 
 impl Engine {
+    /// Copies cumulative native speculative-decoding counters, without resetting them.
+    ///
+    /// This read is available before inference and after normal blocking text or
+    /// token completions (request completion metadata for tokens). On this ABI,
+    /// chat, streaming, submitted requests and abnormal completion may leave
+    /// queued native work without an observable fence; they disable reads for
+    /// this handle, without changing inference behavior.
+    ///
+    /// # Errors
+    /// Returns an error if another handle or request exists, the native runner
+    /// may still be active, or the checkpoint does not support text generation.
+    pub fn speculative_acceptance(&mut self) -> Result<SpeculativeAcceptance, Error> {
+        let inner = Arc::get_mut(&mut self.inner).ok_or_else(|| {
+            invalid_configuration(
+                "speculative acceptance requires the sole engine handle and no live requests",
+            )
+        })?;
+        if *inner.acceptance_unfenced.get_mut() {
+            return Err(invalid_configuration(
+                "native runner quiescence is not known after this inference path",
+            ));
+        }
+        let mut out = MaybeUninit::uninit();
+        // SAFETY: sole ownership rules out new work. Accepted blocking paths
+        // publish core-generated terminal output after runner verification;
+        // paths that can return without that fence prohibit this access.
+        status_result(unsafe {
+            ffi::vllm_engine_spec_acceptance(inner.raw.as_ptr(), out.as_mut_ptr())
+        })?;
+        // SAFETY: the successful call initializes all three counters.
+        let out = unsafe { out.assume_init() };
+        Ok(SpeculativeAcceptance {
+            drafts_proposed: out.drafts_proposed,
+            drafts_accepted: out.drafts_accepted,
+            drafted_request_steps: out.drafted_request_steps,
+        })
+    }
+
     /// Loads a local model using native defaults.
     ///
     /// Safe engine loads take turns: concurrent native loads can crash in
@@ -335,8 +418,8 @@ impl Engine {
                 raw.as_mut_ptr(),
             )
         };
-        let result = finish_completion(status, &mut raw, processor.as_ref())?;
-        completion_from_raw(result.0)
+        self.inner
+            .finish_counted_completion(status, &mut raw, processor.as_ref(), params)
     }
 
     /// Runs one blocking completion from a pre-tokenized prompt.
@@ -390,9 +473,14 @@ impl Engine {
             )
         };
         let completion = if include_completion {
-            let result = finish_completion(status, &mut raw, processor.as_ref())?;
-            Some(completion_from_raw(result.0)?)
+            Some(self.inner.finish_counted_completion(
+                status,
+                &mut raw,
+                processor.as_ref(),
+                params,
+            )?)
         } else {
+            self.inner.mark_acceptance_unfenced();
             status_result(status)?;
             if let Some(error) = processor
                 .as_ref()
@@ -438,6 +526,7 @@ impl Engine {
         let prompt = to_cstring(prompt, "prompt")?;
         let (raw_params, processor) = params.for_request(self.inner.raw.as_ptr().addr())?;
         let mut state = CallbackState::new(&mut callback);
+        self.inner.mark_acceptance_unfenced();
         // SAFETY: state has a stable stack address for this blocking call; the C
         // API does not retain user_data after returning.
         let status = unsafe {
@@ -475,6 +564,7 @@ impl Engine {
         crate::params::check_blocking(self.inner.raw.as_ptr().addr(), "chat_json")?;
         let request = to_cstring(request_json, "chat request JSON")?;
         let mut output: *mut c_char = ptr::null_mut();
+        self.inner.mark_acceptance_unfenced();
         // SAFETY: the engine and request pointers are valid for the call and the
         // returned string is released by NativeStringGuard.
         let status =
@@ -504,6 +594,7 @@ impl Engine {
         crate::params::check_blocking(self.inner.raw.as_ptr().addr(), "chat_stream_json")?;
         let request = to_cstring(request_json, "chat request JSON")?;
         let mut state = CallbackState::new(&mut callback);
+        self.inner.mark_acceptance_unfenced();
         // SAFETY: state remains valid for this blocking call and native code does
         // not retain it after returning.
         let status = unsafe {

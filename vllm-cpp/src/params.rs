@@ -231,6 +231,10 @@ pub struct ModelParams {
     reasoning_parser: Option<Arc<CString>>,
     speculative_config: Option<Arc<CString>>,
     kv_transfer_config: Option<Arc<CString>>,
+    offload_config: Option<Arc<CString>>,
+    kv_cache_dtype: Option<Arc<CString>>,
+    limit_mm_per_prompt: Option<Arc<CString>>,
+    mmproj_path: Option<Arc<CString>>,
 }
 
 // SAFETY: all pointers refer to immutable shared allocations, static
@@ -253,6 +257,10 @@ impl Default for ModelParams {
             reasoning_parser: None,
             speculative_config: None,
             kv_transfer_config: None,
+            offload_config: None,
+            kv_cache_dtype: None,
+            limit_mm_per_prompt: None,
+            mmproj_path: None,
         }
     }
 }
@@ -364,6 +372,110 @@ impl ModelParams {
     #[must_use]
     pub fn kv_transfer_config(&self) -> Option<&str> {
         self.kv_transfer_config.as_deref().map(owned_text)
+    }
+
+    /// Sets native weight offload JSON, separate from KV transfer.
+    ///
+    /// # Errors
+    /// Returns an error if the value contains an interior NUL.
+    pub fn with_offload_config(mut self, value: impl AsRef<str>) -> Result<Self, Error> {
+        self.raw.offload_config = store(
+            &mut self.offload_config,
+            to_cstring(value.as_ref(), "offload_config")?,
+        );
+        Ok(self)
+    }
+
+    /// Returns the supplied weight offload JSON, if any.
+    #[must_use]
+    pub fn offload_config(&self) -> Option<&str> {
+        self.offload_config.as_deref().map(owned_text)
+    }
+
+    /// Sets the native KV-cache storage dtype. Omission or an empty string uses auto.
+    ///
+    /// # Errors
+    /// Returns an error if the value contains an interior NUL.
+    pub fn with_kv_cache_dtype(mut self, value: impl AsRef<str>) -> Result<Self, Error> {
+        self.raw.kv_cache_dtype = store(
+            &mut self.kv_cache_dtype,
+            to_cstring(value.as_ref(), "kv_cache_dtype")?,
+        );
+        Ok(self)
+    }
+
+    /// Returns the supplied KV-cache storage dtype, if any.
+    #[must_use]
+    pub fn kv_cache_dtype(&self) -> Option<&str> {
+        self.kv_cache_dtype.as_deref().map(owned_text)
+    }
+
+    /// Selects sliding-window attention on models that support it.
+    pub fn with_sliding_window(mut self, value: Toggle) -> Self {
+        self.raw.disable_sliding_window = match value {
+            Toggle::Default => 0,
+            Toggle::Off => 1,
+            Toggle::On => 2,
+        };
+        self
+    }
+
+    /// Returns the configured sliding-window setting.
+    #[must_use]
+    pub fn sliding_window(&self) -> Toggle {
+        match self.raw.disable_sliding_window {
+            1 => Toggle::Off,
+            2 => Toggle::On,
+            _ => Toggle::Default,
+        }
+    }
+
+    /// Sets language-only mode, which overrides per-modality limits with zero.
+    pub fn with_language_model_only(mut self, value: bool) -> Self {
+        self.raw.language_model_only = i32::from(value);
+        self
+    }
+
+    /// Returns whether language-only mode is configured.
+    #[must_use]
+    pub fn language_model_only(&self) -> bool {
+        self.raw.language_model_only != 0
+    }
+
+    /// Sets native per-modality input limits JSON, for example `{"image": 1}`.
+    ///
+    /// # Errors
+    /// Returns an error if the value contains an interior NUL.
+    pub fn with_limit_mm_per_prompt(mut self, value: impl AsRef<str>) -> Result<Self, Error> {
+        self.raw.limit_mm_per_prompt = store(
+            &mut self.limit_mm_per_prompt,
+            to_cstring(value.as_ref(), "limit_mm_per_prompt")?,
+        );
+        Ok(self)
+    }
+
+    /// Returns the supplied per-modality limits JSON, if any.
+    #[must_use]
+    pub fn limit_mm_per_prompt(&self) -> Option<&str> {
+        self.limit_mm_per_prompt.as_deref().map(owned_text)
+    }
+
+    /// Sets the path to the separate GGUF multimodal projector.
+    ///
+    /// # Errors
+    /// Returns an error if the path contains NUL or cannot be encoded for the platform.
+    pub fn with_mmproj_path(mut self, value: impl AsRef<Path>) -> Result<Self, Error> {
+        self.raw.mmproj_path = store(
+            &mut self.mmproj_path,
+            path_to_cstring(value.as_ref(), "mmproj_path")?,
+        );
+        Ok(self)
+    }
+
+    /// Returns the supplied GGUF projector path, if any.
+    #[must_use]
+    pub fn mmproj_path(&self) -> Option<&Path> {
+        self.mmproj_path.as_deref().map(owned_path)
     }
 
     /// Sets the KV-cache block size in tokens.
@@ -1559,6 +1671,12 @@ impl fmt::Debug for ModelParams {
             .field("reasoning_parser", &self.reasoning_parser())
             .field("speculative_config", &self.speculative_config())
             .field("kv_transfer_config", &self.kv_transfer_config())
+            .field("offload_config", &self.offload_config())
+            .field("kv_cache_dtype", &self.kv_cache_dtype())
+            .field("sliding_window", &self.sliding_window())
+            .field("language_model_only", &self.language_model_only())
+            .field("limit_mm_per_prompt", &self.limit_mm_per_prompt())
+            .field("mmproj_path", &self.mmproj_path())
             .field("block_size", &self.block_size())
             .field("num_blocks", &self.num_blocks())
             .field("max_model_len", &self.max_model_len())
@@ -1867,6 +1985,65 @@ mod tests {
         assert!(video.extra_values.is_null());
         assert_eq!(video.n_extras, 0);
         assert_eq!(video.noise_aug.to_bits(), 0.0_f32.to_bits());
+    }
+
+    #[test]
+    fn model_controls_keep_native_polarity_and_owned_values() {
+        use std::ffi::CStr;
+
+        let default = ModelParams::default();
+        assert_eq!(default.sliding_window(), Toggle::Default);
+        assert!(!default.language_model_only());
+        assert_eq!(default.offload_config(), None);
+        assert_eq!(default.kv_cache_dtype(), None);
+        assert_eq!(default.limit_mm_per_prompt(), None);
+        assert_eq!(default.mmproj_path(), None);
+        for (toggle, encoding) in [(Toggle::Default, 0), (Toggle::Off, 1), (Toggle::On, 2)] {
+            let params = default.clone().with_sliding_window(toggle);
+            assert_eq!(params.sliding_window(), toggle);
+            assert_eq!(params.raw.disable_sliding_window, encoding);
+        }
+        let original = default
+            .with_offload_config(r#"{"cpu_offload_gb":0}"#)
+            .unwrap()
+            .with_kv_transfer_config("{}")
+            .unwrap()
+            .with_limit_mm_per_prompt(r#"{"image":1}"#)
+            .unwrap()
+            .with_mmproj_path("projector.gguf")
+            .unwrap()
+            .with_kv_cache_dtype("auto")
+            .unwrap()
+            .with_language_model_only(true);
+        let params = original.clone().with_kv_cache_dtype("").unwrap();
+        assert_eq!(original.kv_cache_dtype(), Some("auto"));
+        drop(original);
+        assert_eq!(params.kv_cache_dtype(), Some(""));
+        assert_eq!(params.offload_config(), Some(r#"{"cpu_offload_gb":0}"#));
+        assert_eq!(params.kv_transfer_config(), Some("{}"));
+        assert_eq!(params.limit_mm_per_prompt(), Some(r#"{"image":1}"#));
+        assert_eq!(params.mmproj_path(), Some(Path::new("projector.gguf")));
+        assert!(params.language_model_only());
+        assert_eq!(params.raw.language_model_only, 1);
+        assert_eq!(
+            params
+                .clone()
+                .with_language_model_only(false)
+                .raw
+                .language_model_only,
+            0
+        );
+        assert!(params.clone().with_offload_config("\0").is_err());
+        for (ptr, text) in [
+            (params.raw.offload_config, c"{\"cpu_offload_gb\":0}"),
+            (params.raw.kv_transfer_config, c"{}"),
+            (params.raw.limit_mm_per_prompt, c"{\"image\":1}"),
+            (params.raw.mmproj_path, c"projector.gguf"),
+            (params.raw.kv_cache_dtype, c""),
+        ] {
+            // SAFETY: params retains the terminated immutable allocation for each field.
+            assert_eq!(unsafe { CStr::from_ptr(ptr) }, text);
+        }
     }
 
     #[test]
