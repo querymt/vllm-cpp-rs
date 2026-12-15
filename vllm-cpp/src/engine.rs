@@ -239,7 +239,7 @@ pub struct VideoResult {
 static ENGINE_LOAD: Mutex<()> = Mutex::new(());
 
 impl<Task> OwnedEngine<Task> {
-    fn load(params: &ModelParams) -> Result<Self, Error> {
+    pub(crate) fn load(params: &ModelParams) -> Result<Self, Error> {
         check_abi()?;
         let mut output = ptr::null_mut();
         let status = {
