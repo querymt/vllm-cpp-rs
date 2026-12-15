@@ -19,7 +19,8 @@ The safe API SHALL support auto-detection and explicit family selection, a resol
 
 #### Scenario: Conflicting or unsupported settings
 - **WHEN** the requested family, partition settings or extras conflict with the checkpoint or native constraints
-- **THEN** the binding returns the native refusal without silently ignoring a key or switching families.
+- **THEN** the binding forwards the supplied keys unchanged, never drops a key itself or switches families, and returns the native outcome, including any refusal or conflict diagnostic
+- **AND** at this pin H3 ignores unrecognized load extras, LTX rejects them, and both reject unknown render options.
 
 ### Requirement: Owned phase diagnostics
 The safe interface SHALL expose the native last phase-log path as an independent snapshot, preserving absence. A subsequent render or concurrent query MUST NOT invalidate a previously returned value.
