@@ -43,7 +43,6 @@ include = [
     "!/vllm.cpp/src/vllm/entrypoints/openai/server_main.cpp",
     "!/vllm.cpp/src/vllm/platforms/tenstorrent.cpp",
     "!/vllm.cpp/src/vt/cuda/marlin/**/generate_kernels.py",
-    "!/vllm.cpp/src/vt/rocm/*.hip",
     "!/vllm.cpp/src/vt/tenstorrent/**",
     # CPU model sources use the SDK-free declarations and inline stubs.
     "/vllm.cpp/src/vt/tenstorrent/tenstorrent_device.h",
@@ -70,6 +69,7 @@ default = ["bundled"]
 bundled = []
 system = []
 dynamic-link = []
+diarization = []
 cuda = []
 cuda-cutlass = ["cuda"]
 triton-aot = ["cuda"]

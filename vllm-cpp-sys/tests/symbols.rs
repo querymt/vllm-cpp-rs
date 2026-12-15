@@ -151,13 +151,20 @@ fn bundled_server_entry_point_reports_the_server_off_stub() {
 
 #[cfg(feature = "bundled")]
 #[test]
-fn bundled_diarization_loader_reports_the_disabled_stub() {
-    // SAFETY: the stub takes a readable NUL-terminated path and returns no handle.
-    let engine = unsafe { ffi::vllm_diarization_load(c"unused.gguf".as_ptr()) };
+fn bundled_diarization_loader_matches_the_selected_feature() {
+    let path = c"/nonexistent/vllm-cpp-rs-diarizer.gguf";
+    // SAFETY: path is a readable NUL-terminated string; the nonexistent model returns no handle.
+    let engine = unsafe { ffi::vllm_diarization_load(path.as_ptr()) };
     assert!(engine.is_null());
     // SAFETY: last_error is borrowed from this thread until the next native call.
     let error = unsafe { CStr::from_ptr(ffi::vllm_last_error()) };
-    assert_eq!(error, c"vllm_diarization_load: diarization not compiled in");
+    if cfg!(feature = "diarization") {
+        let mut expected = b"vllm_diarization_load: parakeet_capi_load failed: ".to_vec();
+        expected.extend_from_slice(path.to_bytes());
+        assert_eq!(error.to_bytes(), expected);
+    } else {
+        assert_eq!(error, c"vllm_diarization_load: diarization not compiled in");
+    }
 }
 
 #[test]
