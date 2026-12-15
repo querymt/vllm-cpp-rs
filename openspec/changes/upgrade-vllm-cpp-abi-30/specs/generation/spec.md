@@ -33,11 +33,20 @@ The safe crate SHALL preserve local and default-on Hugging Face model loading, b
 - **THEN** the caller observes the native refusal without silent truncation, and a subsequent valid request remains usable.
 
 ### Requirement: Multimodal and template-aware chat
-Blocking and streaming chat SHALL forward supported multipart content, template arguments, tool selections and reasoning options through the existing JSON contract. The optional `serde` path MUST preserve the same semantics as raw JSON.
+Blocking and streaming chat SHALL forward the request, including media parts, template arguments, tool selections and reasoning options, to the corresponding native operation. The optional `serde` path MUST preserve the same semantics as raw JSON. The binding MUST NOT drop media, substitute a blocking call for streaming or simulate stream events.
 
-#### Scenario: Accepted multimodal request
+#### Scenario: Blocking multimodal chat
 - **WHEN** a compatible model receives supported media and text within the configured limits with any required projector supplied
-- **THEN** both chat paths process the same input parts as the native C API and expose its output in the respective blocking or streaming form.
+- **THEN** blocking chat returns the result of native `vllm_chat` for the complete request.
+
+#### Scenario: Native refusal of multimodal streaming
+- **WHEN** the same valid media request is submitted to streaming chat and the pinned `vllm_chat_stream` rejects it
+- **THEN** Rust returns the native `VLLM_ERR_RUNTIME` and its diagnostic about unsupported multimodal streaming
+- **AND** the caller receives zero callbacks, including no synthetic completion event.
+
+#### Scenario: Text streaming remains available
+- **WHEN** a caller streams a supported text-only request on the same engine after the media refusal
+- **THEN** Rust delivers the native text stream and its normal termination without requiring a reload.
 
 #### Scenario: Invalid request or omitted field
 - **WHEN** the native interface refuses a modality, over-limit input or reserved template override
