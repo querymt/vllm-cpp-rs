@@ -259,3 +259,32 @@ fn qwen_pretokenized_hello_matches_text_input_and_truncates() {
         assert_eq!(short_with_metadata.truncated, Some(true));
     });
 }
+
+#[cfg(feature = "rocm")]
+#[test]
+#[ignore = "requires a local Qwen3-0.6B checkpoint and ROCm; inspect dispatch separately"]
+fn qwen_rocm_auto_repeats_greedy_tokens() {
+    let path = std::env::var_os("VLLM_CPP_TEST_MODEL")
+        .expect("set VLLM_CPP_TEST_MODEL to a local Qwen3-0.6B safetensors snapshot");
+    let model = ModelParams::default()
+        .with_model_path(PathBuf::from(path))
+        .unwrap()
+        .with_device(Device::Auto)
+        .with_num_blocks(64)
+        .with_max_model_len(256)
+        .with_max_num_seqs(1)
+        .with_max_num_batched_tokens(256);
+    let engine = Engine::load_with_params(&model).expect("load Qwen3-0.6B with Auto");
+    let params = SamplingParams::greedy().with_max_tokens(4);
+    let run = || engine.complete_tokens(&[9707], &params, 4, true).unwrap();
+    let first = run();
+    assert_eq!(first.token_ids.len(), 4);
+    assert_eq!(first.truncated, Some(false));
+    for _ in 0..2 {
+        let next = run();
+        assert_eq!(next.token_ids, first.token_ids);
+        assert_eq!(next.completion, first.completion);
+    }
+    println!("tokens={:?}", first.token_ids);
+    // Auto can resolve to CPU; repeatability alone does not qualify ROCm.
+}

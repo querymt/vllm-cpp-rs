@@ -23,9 +23,12 @@ for dir in licenses vllm.cpp/tools/bench vllm.cpp/src/vt/rocm \
     vllm.cpp/src/vt/cuda/triton_aot_vendored; do
     test -d "$pkg/$dir"
 done
-shopt -s nullglob
-hip_sources=("$pkg"/vllm.cpp/src/vt/rocm/*.hip)
-test "${#hip_sources[@]}" -gt 0
+# Check the backend's complete CMake source list, not just for any .hip file.
+cmake_sources=$(sed -nE 's@^ +(src/vt/rocm/[^ )]+\.hip|src/vllm/platforms/rocm\.cpp)\)?$@\1@p' "$pkg/vllm.cpp/CMakeLists.txt" | sort -u)
+[[ "$cmake_sources" == *src/vt/rocm/rocm_backend.hip* ]]
+while IFS= read -r input; do
+    test -f "$pkg/vllm.cpp/$input" || { echo "Missing archive input: $input" >&2; exit 1; }
+done <<< "$cmake_sources"
 if git -C "$pkg" rev-parse --is-inside-work-tree 2>/dev/null; then
     echo "Expected extracted package outside a Git worktree" >&2
     exit 1
