@@ -30,6 +30,8 @@ or standalone GGUF. The [crate's examples](vllm-cpp/README.md#examples) give com
 
 CUDA needs a toolkit and `VLLM_CPP_CUDA_ARCHITECTURES` (for example `86` for an RTX 3090).
 `cuda-cutlass` needs a CUTLASS checkout (`VLLM_CPP_CUTLASS_DIR`); `triton-aot` uses vendored kernels.
+The experimental `rocm` feature in both crates requires a local ROCm SDK and an
+explicit GPU target; see [bundled ROCm/HIP](vllm-cpp-sys/README.md#bundled-rocmhip).
 Vulkan needs a Vulkan driver at runtime. `mlx` needs an external MLX install (`MLX_ROOT`);
 see [MLX deployment](vllm-cpp-sys/README.md#mlx-runtime) before shipping an application.
 See the [sys crate guide](vllm-cpp-sys/README.md) for prerequisites. The C API exposes
