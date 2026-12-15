@@ -47,7 +47,7 @@ struct RequestOwners {
     engine: Arc<EngineInner>,
 }
 
-// SAFETY: ABI 17 allows exclusive lifecycle operations on other threads.
+// SAFETY: The native request API allows exclusive lifecycle operations on other threads.
 // Callback state is synchronized, and the engine is shared through Arc.
 // NonNull keeps this bundle (and thus Request) !Sync.
 unsafe impl Send for RequestOwners {}
@@ -87,7 +87,7 @@ impl Engine {
         let mut output = ptr::null_mut();
         // SAFETY: the engine is retained by the returned Request, native code
         // copies prompt/parameters before returning, and Arc::as_ptr stays valid
-        // even during submission and moves. ABI 17 starts delivery only on
+        // even during submission and moves. Native code starts delivery only on
         // success; on failure the local Arc can drop when submit returns.
         let status = unsafe {
             ffi::vllm_request_submit(
@@ -274,7 +274,7 @@ impl AsyncCallbackState {
     }
 
     fn record_delivery_thread(&self) {
-        // ABI 17 invokes user_data only from this request's single library-owned
+        // Native code invokes user_data only from this request's single library-owned
         // delivery thread. Retain its ID through cleanup instead of marking only
         // an active trampoline, so every possible Rust re-entry from that thread
         // remains ineligible for synchronous wait/free.

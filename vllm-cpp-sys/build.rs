@@ -76,6 +76,7 @@ fn build_bundled(out: &Path) {
         "src",
         "tests/vt/test_rocm_backend.cpp",
         "third_party",
+        "tools/bench",
     ] {
         watch(source.join(input));
     }
@@ -112,6 +113,8 @@ fn build_bundled(out: &Path) {
         "VLLM_CPP_BUILD_TESTS",
         "VLLM_CPP_BUILD_EXAMPLES",
         "VLLM_CPP_SERVER",
+        "VLLM_CPP_HF_DOWNLOAD",
+        "VLLM_CPP_WITH_DIARIZATION",
         "VLLM_CPP_HIP",
         "VLLM_CPP_TENSTORRENT",
         "VLLM_CPP_BENCH_PROFILE_CONTROL",
@@ -290,7 +293,7 @@ fn link_cuda_dependencies(cache: &Path) {
 
 fn link_system(out: &Path, macos: bool) {
     let root = absolute_path(build_env("VLLM_CPP_ROOT").expect("`system` requires VLLM_CPP_ROOT"));
-    watch_file(&root.join("include/vllm.h"));
+    check_system_header(&root.join("include/vllm.h"));
     let filename = match (SHARED, macos) {
         (false, _) => "libvllm.a",
         (true, false) => "libvllm.so",
@@ -358,6 +361,38 @@ fn link_system(out: &Path, macos: bool) {
         link_search(out);
         link_static("vllm_cpp_sys_vllm", "vllm_cpp_sys_blake3");
     }
+}
+
+fn check_system_header(header: &Path) {
+    watch_file(header);
+    let contents = fs::read_to_string(header)
+        .unwrap_or_else(|error| panic!("could not read {}: {error}", header.display()));
+    let mut definitions = contents.lines().filter_map(|line| {
+        let line = line.split("//").next()?.trim_start().strip_prefix('#')?;
+        let mut words = line.split_whitespace();
+        if words.next()? == "define" && words.next()? == "VLLM_ABI_VERSION" {
+            let value = words.next().unwrap_or("<empty>");
+            Some(if words.next().is_none() {
+                value
+            } else {
+                "<not a literal>"
+            })
+        } else {
+            None
+        }
+    });
+    let version = definitions.next().unwrap_or("<missing>");
+    let found = if definitions.next().is_some() {
+        "<multiple definitions>"
+    } else {
+        version
+    };
+    assert_eq!(
+        found,
+        "30",
+        "incompatible vllm.cpp header {}: expected a single VLLM_ABI_VERSION 30 definition, found {found}",
+        header.display(),
+    );
 }
 
 fn link_static(vllm: &str, blake3: &str) {

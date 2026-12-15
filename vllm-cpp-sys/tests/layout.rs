@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::env;
+use std::ffi::{c_char, c_void};
 use std::fs;
 use std::mem::{align_of, offset_of, size_of};
 use std::path::PathBuf;
@@ -9,13 +10,41 @@ use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use vllm_cpp_sys::{
-    vllm_completion, vllm_embedding_result, vllm_engine, vllm_logits_processor, vllm_model_params,
-    vllm_request, vllm_sampling_params, vllm_status, vllm_status_VLLM_ERR_INVALID_ARGUMENT,
-    vllm_status_VLLM_ERR_MODEL_LOAD, vllm_status_VLLM_ERR_RUNTIME, vllm_status_VLLM_ERR_UNKNOWN,
-    vllm_status_VLLM_OK, vllm_token_callback, vllm_transcription, vllm_transcription_params,
-    vllm_video_engine, vllm_video_model_params, vllm_video_mux_params, vllm_video_params,
-    vllm_video_result,
+    vllm_completion, vllm_diarization, vllm_embedding_result, vllm_engine, vllm_logits_processor,
+    vllm_model_params, vllm_ner_entity, vllm_ner_result, vllm_request, vllm_sampling_params,
+    vllm_sas_result, vllm_speaker_segment, vllm_speaker_utterance, vllm_spec_acceptance,
+    vllm_speech_engine, vllm_speech_model_params, vllm_speech_params, vllm_speech_result,
+    vllm_status, vllm_status_VLLM_ERR_INVALID_ARGUMENT, vllm_status_VLLM_ERR_MODEL_LOAD,
+    vllm_status_VLLM_ERR_RUNTIME, vllm_status_VLLM_ERR_UNKNOWN, vllm_status_VLLM_OK,
+    vllm_token_callback, vllm_transcription, vllm_transcription_params, vllm_video_engine,
+    vllm_video_model_params, vllm_video_mux_params, vllm_video_params, vllm_video_result,
+    VLLM_ABI_VERSION,
 };
+
+trait AbiField {
+    const TAG: usize;
+}
+
+macro_rules! abi_fields {
+    ($($tag:literal => $ty:ty),+ $(,)?) => {$(
+        impl AbiField for $ty {
+            const TAG: usize = $tag;
+        }
+    )+};
+}
+
+// Keep in sync with FIELD_TYPE in layout.c.
+abi_fields! {
+    1 => i32, 2 => i64, 3 => u64, 4 => f32, 5 => f64,
+    6 => *const c_char, 7 => *mut c_char, 8 => *const *const c_char, 9 => *mut *mut c_char,
+    10 => *const f32, 11 => *mut f32, 12 => *mut i32, 13 => *mut c_void,
+    14 => vllm_logits_processor, 15 => *mut vllm_speaker_segment,
+    16 => *mut vllm_speaker_utterance, 17 => *mut vllm_ner_entity,
+}
+
+fn field_tag<S, T: AbiField>(_: fn(&S) -> &T) -> usize {
+    T::TAG
+}
 
 #[test]
 #[allow(
@@ -48,9 +77,9 @@ fn generated_bindings_match_c_layout() {
     macro_rules! expect_offset {
         ($type:ty, $field:ident) => {
             assert_eq!(
-                actual[concat!(stringify!($type), ".", stringify!($field))].0,
-                offset_of!($type, $field),
-                "offset mismatch for {}.{}",
+                actual[concat!(stringify!($type), ".", stringify!($field))],
+                (offset_of!($type, $field), field_tag(|s: &$type| &s.$field)),
+                "offset or type mismatch for {}.{}",
                 stringify!($type),
                 stringify!($field)
             );
@@ -78,6 +107,8 @@ fn generated_bindings_match_c_layout() {
     }
 
     expect_layout!(vllm_status);
+    expect_value!("VLLM_ABI_VERSION", VLLM_ABI_VERSION);
+    expect_value!("vllm_status_unsigned", usize::from(vllm_status::MIN == 0));
     expect_value!("VLLM_OK", vllm_status_VLLM_OK);
     expect_value!(
         "VLLM_ERR_INVALID_ARGUMENT",
@@ -90,6 +121,7 @@ fn generated_bindings_match_c_layout() {
     expect_named_layout!("vllm_engine_ptr", *mut vllm_engine);
     expect_named_layout!("vllm_request_ptr", *mut vllm_request);
     expect_named_layout!("vllm_video_engine_ptr", *mut vllm_video_engine);
+    expect_named_layout!("vllm_speech_engine_ptr", *mut vllm_speech_engine);
 
     expect_layout!(vllm_model_params);
     expect_offset!(vllm_model_params, model_path);
@@ -105,10 +137,16 @@ fn generated_bindings_match_c_layout() {
     expect_offset!(vllm_model_params, max_num_batched_tokens);
     expect_offset!(vllm_model_params, scheduling_policy);
     expect_offset!(vllm_model_params, kv_transfer_config);
+    expect_offset!(vllm_model_params, offload_config);
     expect_offset!(vllm_model_params, enable_jump_forward);
+    expect_offset!(vllm_model_params, disable_sliding_window);
     expect_offset!(vllm_model_params, device);
     expect_offset!(vllm_model_params, gpu_memory_utilization);
     expect_offset!(vllm_model_params, kv_cache_memory_bytes);
+    expect_offset!(vllm_model_params, language_model_only);
+    expect_offset!(vllm_model_params, limit_mm_per_prompt);
+    expect_offset!(vllm_model_params, mmproj_path);
+    expect_offset!(vllm_model_params, kv_cache_dtype);
 
     expect_layout!(vllm_sampling_params);
     expect_offset!(vllm_sampling_params, temperature);
@@ -140,6 +178,11 @@ fn generated_bindings_match_c_layout() {
     expect_offset!(vllm_completion, prompt_tokens);
     expect_offset!(vllm_completion, completion_tokens);
 
+    expect_layout!(vllm_spec_acceptance);
+    expect_offset!(vllm_spec_acceptance, drafts_proposed);
+    expect_offset!(vllm_spec_acceptance, drafts_accepted);
+    expect_offset!(vllm_spec_acceptance, drafted_request_steps);
+
     expect_layout!(vllm_transcription_params);
     expect_offset!(vllm_transcription_params, audio_path);
     expect_offset!(vllm_transcription_params, pcm);
@@ -152,11 +195,44 @@ fn generated_bindings_match_c_layout() {
     expect_offset!(vllm_transcription, n_token_ids);
     expect_offset!(vllm_transcription, has_text);
 
+    expect_layout!(vllm_speaker_segment);
+    expect_offset!(vllm_speaker_segment, speaker);
+    expect_offset!(vllm_speaker_segment, start);
+    expect_offset!(vllm_speaker_segment, end);
+
+    expect_layout!(vllm_diarization);
+    expect_offset!(vllm_diarization, segments);
+    expect_offset!(vllm_diarization, n_segments);
+
+    expect_layout!(vllm_speaker_utterance);
+    expect_offset!(vllm_speaker_utterance, speaker);
+    expect_offset!(vllm_speaker_utterance, text);
+    expect_offset!(vllm_speaker_utterance, start);
+    expect_offset!(vllm_speaker_utterance, end);
+    expect_offset!(vllm_speaker_utterance, conf);
+
+    expect_layout!(vllm_sas_result);
+    expect_offset!(vllm_sas_result, utterances);
+    expect_offset!(vllm_sas_result, n_utterances);
+
     expect_layout!(vllm_embedding_result);
     expect_offset!(vllm_embedding_result, values);
     expect_offset!(vllm_embedding_result, n_embeddings);
     expect_offset!(vllm_embedding_result, dim);
     expect_offset!(vllm_embedding_result, prompt_tokens);
+
+    expect_layout!(vllm_ner_entity);
+    expect_offset!(vllm_ner_entity, label);
+    expect_offset!(vllm_ner_entity, text);
+    expect_offset!(vllm_ner_entity, char_start);
+    expect_offset!(vllm_ner_entity, char_end);
+    expect_offset!(vllm_ner_entity, token_start);
+    expect_offset!(vllm_ner_entity, token_end);
+    expect_offset!(vllm_ner_entity, confidence);
+
+    expect_layout!(vllm_ner_result);
+    expect_offset!(vllm_ner_result, entities);
+    expect_offset!(vllm_ner_result, n_entities);
 
     expect_layout!(vllm_video_model_params);
     expect_offset!(vllm_video_model_params, dit_path);
@@ -171,6 +247,10 @@ fn generated_bindings_match_c_layout() {
     expect_offset!(vllm_video_model_params, device);
     expect_offset!(vllm_video_model_params, dequant_bf16);
     expect_offset!(vllm_video_model_params, fp4_resident);
+    expect_offset!(vllm_video_model_params, family);
+    expect_offset!(vllm_video_model_params, extra_keys);
+    expect_offset!(vllm_video_model_params, extra_values);
+    expect_offset!(vllm_video_model_params, n_extras);
 
     expect_layout!(vllm_video_params);
     expect_offset!(vllm_video_params, prompt);
@@ -187,6 +267,9 @@ fn generated_bindings_match_c_layout() {
     expect_offset!(vllm_video_params, ref_audio);
     expect_offset!(vllm_video_params, noise_aug);
     expect_offset!(vllm_video_params, output_dir);
+    expect_offset!(vllm_video_params, extra_keys);
+    expect_offset!(vllm_video_params, extra_values);
+    expect_offset!(vllm_video_params, n_extras);
 
     expect_layout!(vllm_video_result);
     expect_offset!(vllm_video_result, frame_dir);
@@ -205,6 +288,33 @@ fn generated_bindings_match_c_layout() {
     expect_offset!(vllm_video_mux_params, output_path);
     expect_offset!(vllm_video_mux_params, fps);
     expect_offset!(vllm_video_mux_params, crf);
+
+    expect_layout!(vllm_speech_model_params);
+    expect_offset!(vllm_speech_model_params, path);
+    expect_offset!(vllm_speech_model_params, family);
+    expect_offset!(vllm_speech_model_params, device);
+
+    expect_layout!(vllm_speech_params);
+    expect_offset!(vllm_speech_params, text);
+    expect_offset!(vllm_speech_params, language);
+    expect_offset!(vllm_speech_params, reference_audio);
+    expect_offset!(vllm_speech_params, n_reference_audio);
+    expect_offset!(vllm_speech_params, reference_sample_rate);
+    expect_offset!(vllm_speech_params, lyrics);
+    expect_offset!(vllm_speech_params, description);
+    expect_offset!(vllm_speech_params, audio_duration_s);
+    expect_offset!(vllm_speech_params, num_inference_steps);
+    expect_offset!(vllm_speech_params, guidance_scale);
+    expect_offset!(vllm_speech_params, has_guidance_scale);
+    expect_offset!(vllm_speech_params, seed);
+
+    expect_layout!(vllm_speech_result);
+    expect_offset!(vllm_speech_result, samples);
+    expect_offset!(vllm_speech_result, n_samples);
+    expect_offset!(vllm_speech_result, sample_rate);
+    expect_offset!(vllm_speech_result, channels);
+    expect_offset!(vllm_speech_result, wav);
+    expect_offset!(vllm_speech_result, n_wav);
 
     expect_layout!(vllm_token_callback);
     expect_layout!(vllm_logits_processor);

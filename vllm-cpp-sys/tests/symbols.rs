@@ -7,7 +7,8 @@ use std::ffi::{c_char, c_void, CStr};
 
 use vllm_cpp_sys as ffi;
 
-const _: [(); 17] = [(); ffi::VLLM_ABI_VERSION as usize];
+const ABI_VERSION: i32 = 30;
+const _: [(); ABI_VERSION as usize] = [(); ffi::VLLM_ABI_VERSION as usize];
 
 unsafe extern "C" fn token_callback(
     _delta_text: *const c_char,
@@ -30,7 +31,7 @@ macro_rules! c_api_inventory {
     ($($name:ident: $signature:ty;)+) => {
         #[test]
         fn every_c_api_symbol_links_with_the_header_signature() {
-            let symbols: [(&str, *const ()); 35] = [$({
+            let symbols: [(&str, *const ()); 59] = [$({
                 let function: $signature = ffi::$name;
                 (stringify!($name), function as *const ())
             }),+];
@@ -80,14 +81,41 @@ c_api_inventory! {
     vllm_version: unsafe extern "C" fn() -> *const c_char;
     vllm_server_main: unsafe extern "C" fn(i32, *mut *mut c_char) -> i32;
     vllm_abi_version: unsafe extern "C" fn() -> i32;
+
+    // Added in the ABI 30 snapshot.
+    vllm_engine_spec_acceptance: unsafe extern "C" fn(*const ffi::vllm_engine, *mut ffi::vllm_spec_acceptance) -> ffi::vllm_status;
+    vllm_diarization_load: unsafe extern "C" fn(*const c_char) -> *mut ffi::vllm_engine;
+    vllm_diarize_path: unsafe extern "C" fn(*mut ffi::vllm_engine, *const c_char, *mut ffi::vllm_diarization) -> ffi::vllm_status;
+    vllm_diarize_pcm: unsafe extern "C" fn(*mut ffi::vllm_engine, *const f32, i64, i32, *mut ffi::vllm_diarization) -> ffi::vllm_status;
+    vllm_diarization_free: unsafe extern "C" fn(*mut ffi::vllm_diarization);
+    vllm_transcribe_and_diarize: unsafe extern "C" fn(*mut ffi::vllm_engine, *mut ffi::vllm_engine, *const c_char, *mut ffi::vllm_sas_result) -> ffi::vllm_status;
+    vllm_transcribe_and_diarize_pcm: unsafe extern "C" fn(*mut ffi::vllm_engine, *mut ffi::vllm_engine, *const f32, i64, i32, *mut ffi::vllm_sas_result) -> ffi::vllm_status;
+    vllm_sas_result_free: unsafe extern "C" fn(*mut ffi::vllm_sas_result);
+    vllm_gliner_ner: unsafe extern "C" fn(*mut ffi::vllm_engine, *const c_char, *const *const c_char, i32, f32, i32, *mut ffi::vllm_ner_result) -> ffi::vllm_status;
+    vllm_ner_result_free: unsafe extern "C" fn(*mut ffi::vllm_ner_result);
+    vllm_decide: unsafe extern "C" fn(*mut ffi::vllm_engine, *const c_char, *mut *mut c_char) -> ffi::vllm_status;
+    vllm_decide_free: unsafe extern "C" fn(*mut c_char);
+    vllm_video_engine_family: unsafe extern "C" fn(*const ffi::vllm_video_engine) -> *const c_char;
+    vllm_video_last_phase_log: unsafe extern "C" fn(*const ffi::vllm_video_engine) -> *const c_char;
+    vllm_speech_model_params_default: unsafe extern "C" fn() -> ffi::vllm_speech_model_params;
+    vllm_speech_params_default: unsafe extern "C" fn() -> ffi::vllm_speech_params;
+    vllm_speech_engine_load: unsafe extern "C" fn(*const ffi::vllm_speech_model_params, *mut *mut ffi::vllm_speech_engine) -> ffi::vllm_status;
+    vllm_speech_engine_free: unsafe extern "C" fn(*mut ffi::vllm_speech_engine);
+    vllm_speech_engine_family: unsafe extern "C" fn(*const ffi::vllm_speech_engine) -> *const c_char;
+    vllm_speech_engine_sample_rate: unsafe extern "C" fn(*const ffi::vllm_speech_engine) -> i32;
+    vllm_speech_engine_requires_reference_audio: unsafe extern "C" fn(*const ffi::vllm_speech_engine) -> i32;
+    vllm_speech_engine_device: unsafe extern "C" fn(*const ffi::vllm_speech_engine) -> i32;
+    vllm_synthesize: unsafe extern "C" fn(*mut ffi::vllm_speech_engine, *const ffi::vllm_speech_params, *mut ffi::vllm_speech_result) -> ffi::vllm_status;
+    vllm_speech_result_free: unsafe extern "C" fn(*mut ffi::vllm_speech_result);
 }
 
 #[test]
 fn reports_target_identity_and_handles_invalid_model_path() {
-    assert_eq!(unsafe { ffi::vllm_abi_version() }, 17);
+    // Check the version before invoking a function returning parameters by value.
+    assert_eq!(unsafe { ffi::vllm_abi_version() }, ABI_VERSION);
 
     let version = unsafe { CStr::from_ptr(ffi::vllm_version()) };
-    assert!(version.to_bytes().starts_with(b"0.0.2"), "{version:?}");
+    assert!(version.to_bytes().starts_with(b"0.0.3"), "{version:?}");
 
     let mut params = unsafe { ffi::vllm_model_params_default() };
     params.model_path = c"/nonexistent/vllm-cpp-rs-sys-model".as_ptr();
@@ -119,6 +147,17 @@ fn bundled_server_entry_point_reports_the_server_off_stub() {
         error.to_bytes(),
         b"vllm_server_main: this library was built without VLLM_CPP_SERVER; rebuild with -DVLLM_CPP_SERVER=ON to serve HTTP"
     );
+}
+
+#[cfg(feature = "bundled")]
+#[test]
+fn bundled_diarization_loader_reports_the_disabled_stub() {
+    // SAFETY: the stub takes a readable NUL-terminated path and returns no handle.
+    let engine = unsafe { ffi::vllm_diarization_load(c"unused.gguf".as_ptr()) };
+    assert!(engine.is_null());
+    // SAFETY: last_error is borrowed from this thread until the next native call.
+    let error = unsafe { CStr::from_ptr(ffi::vllm_last_error()) };
+    assert_eq!(error, c"vllm_diarization_load: diarization not compiled in");
 }
 
 #[test]

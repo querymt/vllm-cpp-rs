@@ -1,8 +1,8 @@
 # vllm-cpp-rs
 
-Rust bindings for [vllm.cpp](https://github.com/mudler/vllm.cpp), a C++ inference engine.
+Rust bindings for [vllm.cpp](https://github.com/localai-org/vllm.cpp), a C++ inference engine.
 [`vllm-cpp`](vllm-cpp/README.md) provides the safe API; [`vllm-cpp-sys`](vllm-cpp-sys/README.md)
-exposes the C API and builds the pinned native source: vllm.cpp `v0.0.2` (`7020de9`, ABI 17).
+exposes the C API and builds the pinned native source: vllm.cpp `362df8624f63` (ABI 30).
 
 ## Try it
 
@@ -78,7 +78,9 @@ CUDA versus 23 tok/s on CPU. The previously reported CUDA teardown crash did not
 | System static | `--no-default-features --features system` |
 | System shared | `--no-default-features --features system,dynamic-link` |
 
-For system modes, point `VLLM_CPP_ROOT` at an ABI-compatible vllm.cpp install. Static system
+System users upgrading from 0.0.2 must rebuild the native library at
+`362df8624f63f07a78c48b93efdb6a4a723a9b54` and rebuild their Rust application against it.
+Point `VLLM_CPP_ROOT` at that installation. ABI 17 is not supported by these bindings. Static system
 linking also needs the matching `libblake3_vendored.a`; use `VLLM_CPP_BLAKE3_LIB_DIR` if it is
 not beside `libvllm.a`. Shared builds need `libvllm` and its dependencies on the runtime loader path.
 

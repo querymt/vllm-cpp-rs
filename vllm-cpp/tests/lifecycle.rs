@@ -416,6 +416,37 @@ fn rejects_a_missing_model_path() {
     ));
 }
 
+#[cfg(feature = "hf")]
+#[test]
+fn loads_a_pinned_tiny_model_from_the_offline_hub_cache() {
+    use vllm_cpp::{HuggingFaceError, HuggingFaceModel};
+
+    let fixture = TinyModel::new().unwrap();
+    let revision = "0123456789abcdef0123456789abcdef01234567";
+    let cache = fixture.path().join("cache");
+    let model = HuggingFaceModel::safetensors("owner/tiny")
+        .revision(revision)
+        .cache_dir(&cache)
+        .offline(true);
+    assert!(matches!(
+        model.resolve(),
+        Err(HuggingFaceError::CacheMiss { .. })
+    ));
+
+    let repo = cache.join("models--owner--tiny");
+    let snapshot = repo.join("snapshots").join(revision);
+    std::fs::create_dir_all(&snapshot).unwrap();
+    std::fs::create_dir_all(repo.join("refs")).unwrap();
+    std::fs::write(repo.join("refs").join(revision), revision).unwrap();
+    for file in ["config.json", "tokenizer.json", "model.safetensors"] {
+        std::fs::copy(fixture.path().join(file), snapshot.join(file)).unwrap();
+    }
+
+    let resolved = model.resolve().unwrap();
+    assert_eq!(resolved, snapshot);
+    assert_usable(&load_engine(&resolved));
+}
+
 #[test]
 fn chat_uses_the_model_template() {
     let engine = engine();

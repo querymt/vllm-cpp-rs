@@ -1,6 +1,6 @@
 # vllm-cpp
 
-Safe Rust bindings for [vllm.cpp](https://github.com/mudler/vllm.cpp) v0.0.2 (ABI 17).
+Safe Rust bindings for [vllm.cpp](https://github.com/localai-org/vllm.cpp) at `362df8624f63` (ABI 30).
 
 ```rust,no_run
 use vllm_cpp::{Device, Engine, HuggingFaceModel, ModelParams, SamplingParams};
@@ -28,13 +28,18 @@ do not block on the same engine. A processor panic does not stop generation.
 
 `TranscriptionEngine` can move between threads but requires exclusive access
 (`Send`, not `Sync`). `EmbeddingEngine` and `VideoEngine` can be shared across
-threads (`Send + Sync`).
+threads (`Send + Sync`). Each video handle serializes its generation calls.
 Use a fresh, trusted video output directory: generation writes PPM frames and WAV
 audio, can overwrite files and may leave partial output. It does not run ffmpeg.
 
 The default build links bundled code statically. Use `dynamic-link` for shared
 linking, or disable defaults and select `system` for an installed library.
-For local-only bundled inference use `--no-default-features --features bundled`.
+If upgrading from 0.0.2 in `system` mode, replace the ABI 17 installation with
+one built from the [ABI 30 pin](../CONTRIBUTING.md#updating-vllmcpp), then rebuild
+the Rust application. Fallible loaders return `Error::AbiMismatch` if the loaded
+library reports a different ABI; parameter defaults panic before calling the native
+default constructor. For local-only bundled inference use
+`--no-default-features --features bundled`.
 
 ## Examples
 
@@ -68,7 +73,9 @@ They resolve and cache pinned Gemma 3 270M weights through `hf`; the Qwen-specif
 pretokenized check uses pinned Qwen3-0.6B. To use `VLLM_CPP_TEST_MODEL` for a local
 checkpoint instead, filter the test names to match the checkpoint's family.
 
-## Known limitations (0.0.2)
+## Known limitations
+
+The accelerator observations are from v0.0.2 and have not been requalified on ABI 30.
 
 - Concurrent native `vllm_engine_load` calls can crash with a double free in
   `init_none_hash`. The safe crate serializes its loads. If mixing safe and raw
