@@ -196,6 +196,7 @@ static ENGINE_LOAD: Mutex<()> = Mutex::new(());
 
 impl<Task> OwnedEngine<Task> {
     fn load(params: &ModelParams) -> Result<Self, Error> {
+        check_abi()?;
         let mut output = ptr::null_mut();
         let status = {
             let _guard = ENGINE_LOAD
@@ -255,7 +256,7 @@ impl Engine {
     /// v0.0.2 `init_none_hash` double free.
     ///
     /// # Errors
-    /// Returns an error if the checkpoint cannot be loaded.
+    /// Returns an error for an ABI mismatch or if the checkpoint cannot be loaded.
     pub fn load_with_params(params: &ModelParams) -> Result<Self, Error> {
         let inner = OwnedEngine::load(params)?;
         Ok(Self {
@@ -282,7 +283,7 @@ impl TranscriptionEngine {
     /// v0.0.2 `init_none_hash` double free.
     ///
     /// # Errors
-    /// Returns an error if the checkpoint cannot be loaded.
+    /// Returns an error for an ABI mismatch or if the checkpoint cannot be loaded.
     pub fn load_with_params(params: &ModelParams) -> Result<Self, Error> {
         let inner = OwnedEngine::load(params)?;
         Ok(Self { inner })
@@ -307,7 +308,7 @@ impl EmbeddingEngine {
     /// v0.0.2 `init_none_hash` double free.
     ///
     /// # Errors
-    /// Returns an error if the checkpoint cannot be loaded.
+    /// Returns an error for an ABI mismatch or if the checkpoint cannot be loaded.
     pub fn load_with_params(params: &ModelParams) -> Result<Self, Error> {
         let inner = OwnedEngine::load(params)?;
         Ok(Self { inner })
@@ -618,27 +619,38 @@ impl EmbeddingEngine {
 #[derive(Debug)]
 pub struct VideoEngine {
     raw: NonNull<ffi::vllm_video_engine>,
+    generate_lock: Mutex<()>,
 }
 
-// SAFETY: the handle has no thread affinity; generation is serialized natively.
+// SAFETY: the handle has no thread affinity and can be dropped on any thread.
 unsafe impl Send for VideoEngine {}
-// SAFETY: vllm_video_generate serializes per handle, and Drop is exclusive.
+// SAFETY: generation takes generate_lock before native code mutates the
+// shared handle (including its last phase-log path); Drop is exclusive.
 unsafe impl Sync for VideoEngine {}
 
 impl VideoEngine {
     /// Loads the MiniMax-H3 checkpoint set.
     ///
     /// # Errors
-    /// Returns an error if native code rejects the checkpoint or configuration.
+    /// Returns an error for an ABI mismatch or if native code rejects the
+    /// checkpoint or configuration.
     pub fn load(params: &VideoModelParams) -> Result<Self, Error> {
+        check_abi()?;
         let mut output = ptr::null_mut();
-        // SAFETY: ABI checked, params owns all inputs and output is writable.
-        status_result(unsafe {
-            ffi::vllm_video_engine_load(&raw const params.raw, &raw mut output)
-        })?;
+        let status = {
+            let _guard = ENGINE_LOAD
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            // SAFETY: ABI checked, params owns all inputs and output is writable.
+            unsafe { ffi::vllm_video_engine_load(&raw const params.raw, &raw mut output) }
+        };
+        status_result(status)?;
         let raw = NonNull::new(output)
             .ok_or_else(|| invalid_native_output("video engine", "null handle"))?;
-        Ok(Self { raw })
+        Ok(Self {
+            raw,
+            generate_lock: Mutex::new(()),
+        })
     }
 
     /// Writes or truncates PPM frames and audio.wav. Failures can leave
@@ -647,9 +659,13 @@ impl VideoEngine {
     /// # Errors
     /// Returns an error for invalid parameters, failed inference, or output I/O.
     pub fn generate(&self, params: &VideoParams) -> Result<VideoResult, Error> {
+        let _guard = self
+            .generate_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut out = MaybeUninit::uninit();
-        // SAFETY: the engine and all input paths remain live during
-        // generation, with writable output storage.
+        // SAFETY: the guard gives this call exclusive native access; all
+        // input paths remain live and output storage is writable.
         status_result(unsafe {
             ffi::vllm_video_generate(self.raw.as_ptr(), &raw const params.raw, out.as_mut_ptr())
         })?;
@@ -670,11 +686,12 @@ impl Drop for VideoEngine {
 /// Keep arguments separate; the native command includes `-y` (overwrite).
 ///
 /// # Errors
-/// Returns an error if native code rejects the mux parameters.
+/// Returns an error for an ABI mismatch or if native code rejects the mux parameters.
 pub fn compose_video_mux_argv(params: &VideoMuxParams) -> Result<Vec<OsString>, Error> {
+    check_abi()?;
     let mut argv = ptr::null_mut();
     let mut count = 0;
-    // SAFETY: input strings stay live and the output pointers are writable and distinct.
+    // SAFETY: ABI checked, input strings stay live and outputs are writable and distinct.
     status_result(unsafe {
         ffi::vllm_video_mux_argv(&raw const params.raw, &raw mut argv, &raw mut count)
     })?;
@@ -907,7 +924,7 @@ mod tests {
         };
         {
             // Null text is safe to free and makes conversion fail. The real
-            // ABI 17 free also clears both counters, observable after Drop.
+            // native free also clears both counters, observable after Drop.
             let guard = NativeCompletion(&mut raw);
             assert!(completion_from_raw(guard.0).is_err());
         }
