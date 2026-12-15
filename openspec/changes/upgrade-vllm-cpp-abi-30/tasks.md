@@ -35,9 +35,9 @@ Start only after owner review. Use the exact native revision in [design.md](desi
 
 ## 5. Text analysis
 
-- [ ] 5.1 Add safe GLiNER recognition and matching result cleanup. Exercise the licensed tiny BoundaryExtractor fixture, empty results, multiple labels, threshold/width and non-ASCII offsets against C. Verify conversion errors release nested storage once.
-- [ ] 5.2 Add task-appropriate JSON decisions and `vllm_decide_free` cleanup. Compare SystemOne and score payloads, malformed input, unsupported tasks and Tev1 generation coexistence with C. Verify results outlive the engine.
-- [ ] 5.3 Provide short runnable NER and decision usage with explicit model requirements, verify the documented commands and identify any checkpoint-dependent cases as manual.
+- [x] 5.1 Add safe GLiNER recognition and matching result cleanup. Exercise the licensed tiny BoundaryExtractor fixture, empty results, multiple labels, threshold/width and non-ASCII offsets against C. Verify conversion errors release nested storage once.
+- [x] 5.2 Add task-appropriate JSON decisions and `vllm_decide_free` cleanup. Compare SystemOne and score payloads, malformed input, unsupported tasks and Tev1 generation coexistence with C. Verify results outlive the engine.
+- [x] 5.3 Provide short runnable NER and decision usage with explicit model requirements, verify the documented commands and identify any checkpoint-dependent cases as manual.
 
 ## 6. Speaker audio and synthesis
 

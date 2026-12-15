@@ -66,6 +66,30 @@ native completion boundary. For Kimi/Nemotron-style pre-tokenized requests,
 render the chat template and tokenize with the selected checkpoint first, then
 pass the resulting IDs to `token_completion`. Do not reuse IDs from another model.
 
+### Text analysis
+
+Run NER with a local GLiNER2.5 `BoundaryExtractor` checkpoint. This command uses
+upstream's synthetic test fixture, not a trained model:
+
+```sh
+cargo run -p vllm-cpp --example text_analysis -- ner \
+  --model vllm-cpp-sys/vllm.cpp/tests/vllm/models/fixtures/gliner2_e2e \
+  --label person --label organization --threshold 0 --max-width 1 'john works at google'
+```
+
+For scoring, supply a local `CuaS1Forms` checkpoint directory with the weights
+and JSON sidecar. The example does not download either file:
+
+```sh
+printf '%s\n' '{"context":"Confirm the color: red","options":["blue","red","green"]}' |
+  cargo run -p vllm-cpp --example text_analysis -- decide --model "$VLLM_CPP_TEST_CUA_S1"
+```
+
+For SystemOne decisions, use a compatible checkpoint and pass its `state` and
+`questions` body instead. The example returns native JSON unchanged. Trained
+SystemOne/Tev1 checks need a local checkpoint; the offline suite uses synthetic
+Tev1 weights to test decision and generation on the same handle.
+
 ## Tests
 
 `cargo test --workspace` runs three offline tiers:
