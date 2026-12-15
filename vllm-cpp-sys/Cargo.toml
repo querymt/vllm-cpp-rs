@@ -45,6 +45,8 @@ include = [
     "!/vllm.cpp/src/vt/cuda/marlin/**/generate_kernels.py",
     "!/vllm.cpp/src/vt/rocm/*.hip",
     "!/vllm.cpp/src/vt/tenstorrent/**",
+    # CPU model sources use the SDK-free declarations and inline stubs.
+    "/vllm.cpp/src/vt/tenstorrent/tenstorrent_device.h",
     "!/vllm.cpp/src/vt/vulkan/shaders/**",
     # The core build compiles this syntax check even with tests and ROCm off.
     "/vllm.cpp/tests/vt/test_rocm_backend.cpp",
