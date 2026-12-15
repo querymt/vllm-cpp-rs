@@ -107,11 +107,15 @@ pub enum VideoDevice {
     /// Use the CPU video backend.
     #[default]
     Cpu,
-    /// Require the CUDA video backend.
+    /// Legacy name for the native accelerator request (not a CUDA guarantee).
     Cuda,
 }
 
 impl VideoDevice {
+    /// Request the accelerator resolved by the linked library.
+    #[allow(non_upper_case_globals, reason = "matches the device variant naming")]
+    pub const Accelerator: Self = Self::Cuda;
+
     fn as_native(self) -> i32 {
         match self {
             Self::Cpu => 0,
@@ -714,6 +718,48 @@ impl<'a> TranscriptionParams<'a> {
         })
     }
 }
+#[derive(Clone, Debug, Default)]
+struct VideoExtras(Vec<(CString, CString)>);
+
+impl VideoExtras {
+    fn push(&mut self, key: &str, value: &str) -> Result<(), Error> {
+        length_to_i32(self.0.len() + 1, "video extras")?;
+        self.0.push((
+            to_cstring(key, "video extra key")?,
+            to_cstring(value, "video extra value")?,
+        ));
+        Ok(())
+    }
+
+    fn arrays(&self) -> VideoExtraArrays {
+        let (keys, values) = self
+            .0
+            .iter()
+            .map(|(key, value)| (key.as_ptr(), value.as_ptr()))
+            .unzip();
+        VideoExtraArrays { keys, values }
+    }
+}
+
+struct VideoExtraArrays {
+    keys: Vec<*const c_char>,
+    values: Vec<*const c_char>,
+}
+
+impl VideoExtraArrays {
+    fn view(&self) -> (*const *const c_char, *const *const c_char, i32) {
+        if self.keys.is_empty() {
+            (ptr::null(), ptr::null(), 0)
+        } else {
+            (
+                self.keys.as_ptr(),
+                self.values.as_ptr(),
+                i32::try_from(self.keys.len()).expect("video extra count was checked on insertion"),
+            )
+        }
+    }
+}
+
 /// Checkpoint paths and device for a video engine.
 ///
 /// # Panics
@@ -730,6 +776,8 @@ pub struct VideoModelParams {
     audio_vae_path: Option<Arc<CString>>,
     audio_vae_config_path: Option<Arc<CString>>,
     prompt_embeds_path: Option<Arc<CString>>,
+    family: Option<Arc<CString>>,
+    extras: VideoExtras,
 }
 
 // SAFETY: all pointers refer to immutable shared allocations, static
@@ -753,11 +801,52 @@ impl Default for VideoModelParams {
             audio_vae_path: None,
             audio_vae_config_path: None,
             prompt_embeds_path: None,
+            family: None,
+            extras: VideoExtras::default(),
         }
     }
 }
 
 impl VideoModelParams {
+    /// Selects a registered native family. Omission or an empty name requests detection.
+    ///
+    /// # Errors
+    /// Returns an error for an interior NUL.
+    pub fn with_family(mut self, name: impl AsRef<str>) -> Result<Self, Error> {
+        self.raw.family = store(&mut self.family, to_cstring(name.as_ref(), "video family")?);
+        Ok(self)
+    }
+
+    /// Returns the supplied family selector, not the resolved family.
+    #[must_use]
+    pub fn family(&self) -> Option<&str> {
+        self.family.as_deref().map(owned_text)
+    }
+
+    /// Appends a family-specific load setting. Native uses the last occurrence
+    /// of a repeated key, and rejects disagreement with the `partition` field.
+    ///
+    /// # Errors
+    /// Returns an error for an interior NUL or too many extras.
+    pub fn with_extra(
+        mut self,
+        key: impl AsRef<str>,
+        value: impl AsRef<str>,
+    ) -> Result<Self, Error> {
+        self.extras.push(key.as_ref(), value.as_ref())?;
+        Ok(self)
+    }
+
+    pub(crate) fn with_native<R>(
+        &self,
+        call: impl FnOnce(&ffi::vllm_video_model_params) -> R,
+    ) -> R {
+        let arrays = self.extras.arrays();
+        let mut raw = self.raw;
+        (raw.extra_keys, raw.extra_values, raw.n_extras) = arrays.view();
+        call(&raw)
+    }
+
     /// Sets the dit path.
     ///
     /// # Errors
@@ -973,6 +1062,7 @@ pub struct VideoParams {
     reference_image: Option<Arc<CString>>,
     reference_video: Option<Arc<CString>>,
     reference_audio: Option<Arc<CString>>,
+    extras: VideoExtras,
 }
 
 // SAFETY: all pointers refer to immutable shared allocations, static
@@ -995,11 +1085,33 @@ impl Default for VideoParams {
             reference_image: None,
             reference_video: None,
             reference_audio: None,
+            extras: VideoExtras::default(),
         }
     }
 }
 
 impl VideoParams {
+    /// Appends a family-specific setting for this render. Native uses the last
+    /// occurrence of a repeated key and validates it for the loaded family.
+    ///
+    /// # Errors
+    /// Returns an error for an interior NUL or too many extras.
+    pub fn with_extra(
+        mut self,
+        key: impl AsRef<str>,
+        value: impl AsRef<str>,
+    ) -> Result<Self, Error> {
+        self.extras.push(key.as_ref(), value.as_ref())?;
+        Ok(self)
+    }
+
+    pub(crate) fn with_native<R>(&self, call: impl FnOnce(&ffi::vllm_video_params) -> R) -> R {
+        let arrays = self.extras.arrays();
+        let mut raw = self.raw;
+        (raw.extra_keys, raw.extra_values, raw.n_extras) = arrays.view();
+        call(&raw)
+    }
+
     /// Sets the text conditioning prompt.
     ///
     /// # Errors
@@ -1695,6 +1807,8 @@ impl fmt::Debug for ModelParams {
 impl fmt::Debug for VideoModelParams {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("VideoModelParams")
+            .field("family", &self.family())
+            .field("extras", &self.extras)
             .field("dit_path", &self.dit_path())
             .field("encoder_path", &self.encoder_path())
             .field("tokenizer_path", &self.tokenizer_path())
@@ -1707,13 +1821,14 @@ impl fmt::Debug for VideoModelParams {
             .field("device", &self.device())
             .field("dequant_bf16", &self.dequant_bf16())
             .field("fp4_resident", &self.fp4_resident())
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
 impl fmt::Debug for VideoParams {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("VideoParams")
+            .field("extras", &self.extras)
             .field("prompt", &self.prompt())
             .field("output_dir", &self.output_dir())
             .field("first_frame", &self.first_frame())
@@ -1726,7 +1841,7 @@ impl fmt::Debug for VideoParams {
             .field("noise_augmentation", &self.noise_augmentation())
             .field("seed", &self.seed())
             .field("dimensions", &self.dimensions())
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
