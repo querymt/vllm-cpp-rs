@@ -4,7 +4,7 @@
 
 | Component | Packaged source | Provenance | License text |
 |---|---|---|---|
-| vllm.cpp | `vllm.cpp/**` | vllm.cpp `v0.0.2`, commit `7020de93652ca920424a10ac5255b34810dd2f24` | `vllm.cpp/LICENSE`, `vllm.cpp/NOTICE` |
+| vllm.cpp | `vllm.cpp/**` | vllm.cpp commit `362df8624f63f07a78c48b93efdb6a4a723a9b54` | `vllm.cpp/LICENSE`, `vllm.cpp/NOTICE` |
 | vLLM and xgrammar ports | vllm.cpp C++ implementation | vLLM and xgrammar, as attributed in the source | `vllm.cpp/LICENSE`, `vllm.cpp/NOTICE` |
 | llama.cpp / ggml ports | `vllm.cpp/src/vt/cpu/cpu_{threadpool,ops,quant_*,matmul_elem*}.*`, `vllm.cpp/src/vt/dtype.cpp`, `vllm.cpp/include/vt/{ops,quant,dtype}.h`, `vllm.cpp/src/vt/cuda/cuda_quant_{dot.cu,iq_tables.cuh}`, `vllm.cpp/src/vt/metal/metal_{backend,context,buffers,msl}.*`, `vllm.cpp/src/vt/vulkan/vulkan_{backend,context,buffers,loader}.*`, `vllm.cpp/{include,src}/vllm/model_executor/model_loader/gguf_{dequant,keep_quant}.*` | llama.cpp `237ad9b96`, as attributed in the source | [`licenses/GGML-MIT.txt`](licenses/GGML-MIT.txt) |
 | NVIDIA CUTLASS ports | `vllm.cpp/include/vt/cuda/tile/{cp_async,tma_pipeline}.cuh` | CUTLASS C++ / CuTe ports as attributed in the headers | [`licenses/CUTLASS-BSD-3-CLAUSE.txt`](licenses/CUTLASS-BSD-3-CLAUSE.txt) |
