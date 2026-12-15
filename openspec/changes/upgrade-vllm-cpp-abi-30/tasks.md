@@ -49,14 +49,14 @@ Start only after owner review. Use the exact native revision in [design.md](desi
 
 ## 7. Video
 
-- [ ] 7.1 Add family selection/query and independent load/generation extras. Test retained arrays, duplicate or conflicting partition settings, rejected keys, defaults and accelerator semantics. Document the compatibility path for existing H3 callers.
+- [x] 7.1 Add family selection/query and independent load/generation extras. Test retained arrays, duplicate or conflicting partition settings, defaults and accelerator semantics. Verify unchanged key forwarding against C: H3 ignores unknown load extras, LTX rejects them and both reject unknown render extras. Document the compatibility path for existing H3 callers.
 - [x] 7.2 Serialize generation and phase-path copying per handle; verify absent logs, repeated renders, overlapping reads and retained snapshots after drop. Confirm output cleanup and mux argument ownership remain separate.
 - [ ] 7.3 Extend video examples for H3 and LTX, including native recipe, reference and LoRA options. Compare output artifacts and diagnostics to C, test mux paths containing spaces, and document file effects and manual prerequisites without a studio UI.
 
 ## 8. Backend qualification
 
 - [ ] 8.1 Retain explicit CUDA architectures, CUTLASS and Triton AOT selection. Verify build/link jobs for all three and compare actual CUDA serial and batched output to native on supported hardware. Record toolchain, device, tolerance and any differences.
-- [ ] 8.2 Verify Vulkan loader and shader inputs in the extracted crate. Run device-confirmed generation and pooling checks; distinguish native pooling failure from integration failure and document applicable token constraints.
+- [x] 8.2 Verify Vulkan loader and shader inputs in the extracted crate. Run device-confirmed generation and pooling checks; distinguish native pooling failure from integration failure and document applicable token constraints.
 - [ ] 8.3 Recheck the upstream Metal/MLX compile failure on the chosen SDK, then test Metal and both bundled MLX modes. Verify standalone deployment, actual dispatch, repeated and concurrent requests; report native corruption separately from loader failures.
 - [ ] 8.4 Add opt-in ROCm forwarding, HIP target and SDK handling. Test missing SDK diagnostics, packaged HIP sources and the final link. On a Radeon 840M (`gfx1152`), compare release-mode Qwen3-0.6B inference through C and Rust. Record device dispatch, results and any fallback; a standalone HIP test is insufficient.
 - [ ] 8.5 Update the short backend matrix and parallel jobs. Check CPU builds on Linux x86_64/aarch64 and macOS arm64, feature forwarding in both crates, unsupported combinations and existing MSRV. Do not use a real all-features build as proof.

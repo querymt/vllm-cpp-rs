@@ -170,13 +170,16 @@ checkpoint instead, filter the test names to match the checkpoint's family.
 
 ## Known limitations
 
-The accelerator observations are from v0.0.2 and have not been requalified on ABI 30.
+On ABI 30, Vulkan generation with Qwen3-0.6B and pooling with the synthetic
+Llama fixture matched direct C on an RTX 3090. This does not qualify every
+model or device.
 
 - Concurrent native `vllm_engine_load` calls can crash with a double free in
   `init_none_hash`. The safe crate serializes its loads. If mixing safe and raw
   calls, keep the raw loads from overlapping any other load.
-- `complete_tokens` requires IDs from the model's tokenizer. CPU and CUDA reject
-  out-of-range IDs; Vulkan's embedding gather can read out of bounds.
+- `complete_tokens` requires in-range IDs from the loaded model's tokenizer.
+  Do not rely on Vulkan to reject invalid IDs; the embedding gather can read
+  out of bounds.
 - Forcing a token with `+inf` works only with greedy sampling. Non-greedy CPU and
   CUDA sampling produces `NaN` in native softmax and emits token ID 0.
 - ABI 30 rejects text, token, and rendered-chat prompts that fill or exceed the
@@ -185,8 +188,8 @@ The accelerator observations are from v0.0.2 and have not been requalified on AB
 - At this pin, blocking chat supports media on compatible models, but native
   streaming rejects processed media before delivering any events. Text-only
   streaming remains available.
-- Vulkan embeddings fail. `cuda-cutlass` can change output when batching, and
-  native CUDA BF16 cuBLASLt misses its tolerance, so greedy text can differ from CPU.
+- CUDA BF16 cuBLASLt tolerance misses and late-token differences with CUTLASS
+  batching were observed on v0.0.2. They have not been rechecked on ABI 30.
 - Native async scheduling supplies empty token history to logits processors.
   The C model parameters do not expose an async-scheduling switch.
 - Native parameter `Default` implementations panic on an ABI mismatch.
