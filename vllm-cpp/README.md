@@ -66,6 +66,44 @@ native completion boundary. For Kimi/Nemotron-style pre-tokenized requests,
 render the chat template and tokenize with the selected checkpoint first, then
 pass the resulting IDs to `token_completion`. Do not reuse IDs from another model.
 
+### Video
+
+Existing H3 callers can omit `--family` and extras. Keep the matching H3
+partition and conditioning assets (encoder and prompt, or prompt embeddings).
+For keyframes use P6 PPM paths; `ref2va` accepts the reference flags for a PPM
+image, a directory of numbered PPM frames, or PCM16 WAV as supported by native.
+
+For LTX-2.5, omit `--partition` and pass the recipe and checkpoint class as
+load extras. For example, with a matching distilled checkpoint and separate
+assets:
+
+```sh
+cargo run -p vllm-cpp --example video_generate -- --family ltx-2.5 \
+  --dit dit.safetensors --video-vae video-vae.safetensors --audio-vae audio-vae.safetensors \
+  --prompt-embeds video.f32 --load-extra audio_prompt_embeds_path=audio.f32 \
+  --load-extra pipeline_kind=distilled_two_stage --load-extra checkpoint_class=distilled \
+  --load-extra upsampler_path=upsampler.safetensors --steps 0 --output-dir 'ltx render'
+```
+
+Use `--reference-video` for a recipe that accepts reference frames, with
+`--gen-extra ref_video_strength=0.5` if needed. Image recipes that require
+`image_crf=0` take it as `--gen-extra image_crf=0`; this selects the native
+uncompressed path, not the native default H.264 round trip. Supported LoRAs
+can be fused at load with `--load-extra lora_path=adapter.safetensors` and
+`--load-extra lora_strength=0.75`. Runtime prompt tags are native behavior when
+`--load-extra lora_dir=./adapters` is set and the recipe accepts them. Options
+are forwarded unchanged; this pin silently ignores some unrecognized H3 load
+keys, while LTX rejects unknown load keys. Device `accelerator` (legacy `cuda`
+alias) is a native request, not proof CUDA ran.
+
+Generation can leave partial files on failure. The example requires a fresh
+output directory; neither the library nor the example launches an encoder or
+deletes artifacts. `last_phase_log` copies the optional path, not its contents.
+Use `video_mux` separately to inspect argv; only `--run` starts ffmpeg, which may
+overwrite its destination. Full renders need local checkpoints, companion
+assets and a native backend for the selected recipe; reduced fixture parity is
+not trained-checkpoint qualification.
+
 ### Audio
 
 `transcribe -- --model ./parakeet audio.wav` uses a local Parakeet safetensors

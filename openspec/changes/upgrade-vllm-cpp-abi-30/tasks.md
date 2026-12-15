@@ -50,7 +50,7 @@ Start only after owner review. Use the exact native revision in [design.md](desi
 ## 7. Video
 
 - [ ] 7.1 Add family selection/query and independent load/generation extras. Test retained arrays, duplicate or conflicting partition settings, rejected keys, defaults and accelerator semantics. Document the compatibility path for existing H3 callers.
-- [ ] 7.2 Serialize generation and phase-path copying per handle; verify absent logs, repeated renders, overlapping reads and retained snapshots after drop. Confirm output cleanup and mux argument ownership remain separate.
+- [x] 7.2 Serialize generation and phase-path copying per handle; verify absent logs, repeated renders, overlapping reads and retained snapshots after drop. Confirm output cleanup and mux argument ownership remain separate.
 - [ ] 7.3 Extend video examples for H3 and LTX, including native recipe, reference and LoRA options. Compare output artifacts and diagnostics to C, test mux paths containing spaces, and document file effects and manual prerequisites without a studio UI.
 
 ## 8. Backend qualification
