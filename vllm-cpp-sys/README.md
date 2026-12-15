@@ -87,24 +87,29 @@ directories. In bundled-dynamic mode, also ship `libvllm` under its install name
 With `system`, the external vllm.cpp installation and the application are
 responsible for linking and locating the MLX runtime; the crate does not stage it.
 
-## Known limitations from the 0.0.2 baseline
+## Known limitations
 
-The accelerator observations below have not been requalified on the ABI 30 pin.
+On ABI 30, an extracted package built with `vulkan,dynamic-link` ran
+Qwen3-0.6B generation and synthetic Llama pooling on an RTX 3090. The backend
+loaded `libvulkan.so.1` at runtime and dispatched shaders. Both results
+matched the safe Rust wrappers on that build, not a general model guarantee.
 
 Raw callers must serialize `vllm_engine_load` calls, including against any
 loads through the safe crate. Concurrent native loads can crash with a double
 free in `init_none_hash`; the safe crate's lock covers only its own calls.
 
-Use IDs from the loaded model's tokenizer with `vllm_complete_tokens`: CPU and
-CUDA reject out-of-range IDs, but Vulkan's embedding gather can read out of
-bounds. Forcing a token with `+inf` works only with greedy sampling; non-greedy
+Use in-range IDs from the loaded model's tokenizer with `vllm_complete_tokens`.
+Do not rely on Vulkan to reject invalid IDs; its embedding gather can read out
+of bounds. Forcing a token with `+inf` works only with greedy sampling; non-greedy
 CPU and CUDA sampling produces `NaN` in native softmax and emits token ID 0.
 
 Keep text and pre-tokenized prompts within the effective `max_model_len`, even
 with the native default context. Overlong prompts can cause a heap buffer
 overflow, fixed upstream after v0.0.2. Native async scheduling passes empty token
-history to logits processors. Vulkan embeddings fail; CUTLASS batching can
-change output, and CUDA BF16 cuBLASLt tests miss their tolerance.
+history to logits processors. CUDA BF16 cuBLASLt tolerance misses and late-token
+differences with CUTLASS batching were observed on v0.0.2, not verified on ABI 30.
+
+The Metal and MLX results below are also from v0.0.2.
 
 Native Metal ran Qwen3-0.6B on an M2 Pro at about 92 tok/s versus 11 on two CPU
 threads, including prefill, with identical measured text. Across both checks,
