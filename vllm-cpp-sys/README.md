@@ -148,10 +148,9 @@ Do not rely on Vulkan to reject invalid IDs; its embedding gather can read out
 of bounds. Forcing a token with `+inf` works only with greedy sampling; non-greedy
 CPU and CUDA sampling produces `NaN` in native softmax and emits token ID 0.
 
-Keep text and pre-tokenized prompts within the effective `max_model_len`, even
-with the native default context. Overlong prompts can cause a heap buffer
-overflow, fixed upstream after v0.0.2. Native async scheduling passes empty token
-history to logits processors.
+ABI 30 rejects prompts that fill or exceed the effective `max_model_len`;
+v0.0.2 could overflow on overlong prompts. Native async scheduling passes
+empty token history to logits processors.
 
 On ABI 30, release builds with `cuda`, `triton-aot`, and `cuda-cutlass` ran
 Qwen3-0.6B on SM 86 with CUDA 12.9.86 and CUTLASS 4.6.1 (for `cuda-cutlass`).
@@ -168,11 +167,17 @@ varied. The C API cannot require Metal; `Auto` may fall back to CPU.
 
 With MLX 0.31.2, both bundled modes passed offline tests and launched a
 standalone packaged consumer from outside the build tree without `DYLD`
-overrides. This proves deployment, not correct inference. With MLX selected,
-Qwen3-0.6B returned corrupt output starting at the second request in both C and
-Rust despite status 0. Disabling MLX was only a diagnostic comparison. Separately,
-a clean upstream-style build with MLX 0.32.0 stopped on an unused lambda capture
-in `olala_ops.cpp:81`; all four targeted Metal/MLX translation units compiled.
+overrides. The static probe counted 112 MLX accepts per request; the shared
+build showed MLX provider selection and a matching change in Metal profiles
+when MLX was disabled, without private counters. This was mixed MLX/Metal.
+
+With MLX selected, Qwen3-0.6B returned corrupt output starting at the second
+request in both C and Rust despite status 0. In each mode and API, all 16
+requests from concurrent callers differed from their serial baselines. Four
+threads shared one engine; this is not evidence of simultaneous GPU batches.
+Disabling MLX was diagnostic only. Separately, an upstream-style build with
+MLX 0.32.0 stopped on an unused lambda capture in `olala_ops.cpp:81`; all four
+targeted Metal/MLX translation units compiled.
 
 ## License
 
