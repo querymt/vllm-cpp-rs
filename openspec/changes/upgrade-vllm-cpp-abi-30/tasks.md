@@ -19,11 +19,11 @@ Start only after owner review. Use the exact native revision in [design.md](desi
 
 ## 3. Optional dependencies, linking and packaging
 
-- [ ] 3.1 Add forwarded bundled `diarization` selection and explicit local Parakeet source configuration. Verify default OFF stub errors and a useful missing-source failure with network disabled; document the required revision and ggml inputs.
-- [ ] 3.2 Resolve the static and shared Parakeet/ggml dependencies in `build.rs`. With local sources supplied, link and launch enabled consumers in both bundled modes offline; require evidence that the enabled path is not a stub.
-- [ ] 3.3 Test external static and shared consumers against installed prefixes with both kinds present. Check selected artifacts, BLAKE3 and optional dependencies, overrides, absent prerequisites and loader diagnostics. Document external deployment.
-- [ ] 3.4 Correct the sys package allowlist for unconditional `tools/bench` files, enabled backend sources and licenses. Check the actual archive inventory, extract outside the repo, configure offline and build a downstream consumer without Git metadata. Record compressed size only.
-- [ ] 3.5 Add focused parallel CI checks for the four modes, invalid selections, packaged inputs and downstream smoke. Confirm no dependency on a home-directory SDK in the default job and no implicit source fetches.
+- [x] 3.1 Add forwarded bundled `diarization` selection and explicit local Parakeet source configuration. Verify default OFF stub errors and a useful missing-source failure with network disabled; document the required revision and ggml inputs.
+- [x] 3.2 Resolve the static and shared Parakeet/ggml dependencies in `build.rs`. With local sources supplied, link and launch enabled consumers in both bundled modes offline; require evidence that the enabled path is not a stub.
+- [x] 3.3 Test external static and shared consumers against installed prefixes with both kinds present. Check selected artifacts, BLAKE3 and optional dependencies, overrides, absent prerequisites and loader diagnostics. Document external deployment.
+- [x] 3.4 Correct the sys package allowlist for unconditional `tools/bench` files, enabled backend sources and licenses. Check the actual archive inventory, extract outside the repo, configure offline and build a downstream consumer without Git metadata. Record compressed size only.
+- [x] 3.5 Add focused parallel CI checks for the four modes, invalid selections, packaged inputs and downstream smoke. Confirm no dependency on a home-directory SDK in the default job and no implicit source fetches.
 
 ## 4. Model controls and generation
 
