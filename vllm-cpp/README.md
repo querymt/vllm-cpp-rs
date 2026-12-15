@@ -26,7 +26,9 @@ alive. Dropping it cancels unfinished work and joins delivery, deferring cleanup
 when necessary to avoid a self-join. Logits processors run on sampling workers;
 do not block on the same engine. A processor panic does not stop generation.
 
-Transcription, embedding and video engines are separate, thread-local owners.
+`TranscriptionEngine` can move between threads but requires exclusive access
+(`Send`, not `Sync`). `EmbeddingEngine` and `VideoEngine` can be shared across
+threads (`Send + Sync`).
 Use a fresh, trusted video output directory: generation writes PPM frames and WAV
 audio, can overwrite files and may leave partial output. It does not run ffmpeg.
 
