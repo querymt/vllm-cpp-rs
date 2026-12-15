@@ -106,8 +106,15 @@ CPU and CUDA sampling produces `NaN` in native softmax and emits token ID 0.
 Keep text and pre-tokenized prompts within the effective `max_model_len`, even
 with the native default context. Overlong prompts can cause a heap buffer
 overflow, fixed upstream after v0.0.2. Native async scheduling passes empty token
-history to logits processors. CUDA BF16 cuBLASLt tolerance misses and late-token
-differences with CUTLASS batching were observed on v0.0.2, not verified on ABI 30.
+history to logits processors.
+
+On ABI 30, release builds with `cuda`, `triton-aot`, and `cuda-cutlass` ran
+Qwen3-0.6B on SM 86 with CUDA 12.9.86 and CUTLASS 4.6.1 (for `cuda-cutlass`).
+Serial, repeated, and batched output matched Rust within each build. One
+CUTLASS prompt differed in later tokens between serial and batched execution.
+Separate native BF16 cuBLASLt matrix tests exceeded their tolerance against
+CPU (`atol=0.004`, `rtol=0.008` for BF16 output). Qwen3 did not use Triton GDN
+kernels; an upstream native test verified that path separately.
 
 The Metal and MLX results below are also from v0.0.2.
 
