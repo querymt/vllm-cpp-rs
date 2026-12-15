@@ -712,21 +712,22 @@ impl EmbeddingEngine {
     }
 }
 
-/// A shareable MiniMax-H3 video engine. Native code serializes generation per handle.
+/// A shareable native video engine with per-handle serialization.
 #[derive(Debug)]
 pub struct VideoEngine {
     raw: NonNull<ffi::vllm_video_engine>,
-    generate_lock: Mutex<()>,
+    family: String,
+    native_lock: Mutex<()>,
 }
 
 // SAFETY: the handle has no thread affinity and can be dropped on any thread.
 unsafe impl Send for VideoEngine {}
-// SAFETY: generation takes generate_lock before native code mutates the
-// shared handle (including its last phase-log path); Drop is exclusive.
+// SAFETY: generation and phase-path copying use the same lock; the cached
+// family is immutable and Drop is exclusive.
 unsafe impl Sync for VideoEngine {}
 
 impl VideoEngine {
-    /// Loads the MiniMax-H3 checkpoint set.
+    /// Loads a video checkpoint set with native family detection or selection.
     ///
     /// # Errors
     /// Returns an error for an ABI mismatch or if native code rejects the
@@ -739,15 +740,54 @@ impl VideoEngine {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             // SAFETY: ABI checked, params owns all inputs and output is writable.
-            unsafe { ffi::vllm_video_engine_load(&raw const params.raw, &raw mut output) }
+            params.with_native(|raw| unsafe { ffi::vllm_video_engine_load(raw, &raw mut output) })
         };
         status_result(status)?;
         let raw = NonNull::new(output)
             .ok_or_else(|| invalid_native_output("video engine", "null handle"))?;
-        Ok(Self {
+        let mut engine = Self {
             raw,
-            generate_lock: Mutex::new(()),
-        })
+            family: String::new(),
+            native_lock: Mutex::new(()),
+        };
+        // SAFETY: this new handle is live and its immutable family string is handle-owned.
+        let family = unsafe { ffi::vllm_video_engine_family(raw.as_ptr()) };
+        if family.is_null() {
+            return Err(invalid_native_output("video family", "null name"));
+        }
+        // SAFETY: native guarantees a terminated family name for the live handle.
+        unsafe { CStr::from_ptr(family) }
+            .to_str()
+            .map_err(|_| Error::InvalidUtf8 {
+                field: "video family",
+            })?
+            .clone_into(&mut engine.family);
+        Ok(engine)
+    }
+
+    /// Returns the family resolved at load time.
+    #[must_use]
+    pub fn family(&self) -> &str {
+        &self.family
+    }
+
+    /// Copies the last native phase-log path, or returns `None` if absent.
+    /// A later render can change the file; this snapshots the path, not its contents.
+    ///
+    /// # Errors
+    /// Returns an error if the path cannot be represented on this platform.
+    pub fn last_phase_log(&self) -> Result<Option<PathBuf>, Error> {
+        let _guard = self
+            .native_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // SAFETY: the lock excludes generation until the borrowed path has been copied.
+        let path = unsafe { ffi::vllm_video_last_phase_log(self.raw.as_ptr()) };
+        if path.is_null() {
+            Ok(None)
+        } else {
+            c_path_to_owned(path, "video phase log").map(Some)
+        }
     }
 
     /// Writes or truncates PPM frames and audio.wav. Failures can leave
@@ -757,15 +797,15 @@ impl VideoEngine {
     /// Returns an error for invalid parameters, failed inference, or output I/O.
     pub fn generate(&self, params: &VideoParams) -> Result<VideoResult, Error> {
         let _guard = self
-            .generate_lock
+            .native_lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut out = MaybeUninit::uninit();
         // SAFETY: the guard gives this call exclusive native access; all
         // input paths remain live and output storage is writable.
-        status_result(unsafe {
-            ffi::vllm_video_generate(self.raw.as_ptr(), &raw const params.raw, out.as_mut_ptr())
-        })?;
+        status_result(params.with_native(|raw| unsafe {
+            ffi::vllm_video_generate(self.raw.as_ptr(), raw, out.as_mut_ptr())
+        }))?;
         // SAFETY: VLLM_OK initialized every field and transferred ownership.
         let result = NativeVideo(unsafe { out.assume_init() });
         video_result_from_raw(&result.0)
@@ -1006,6 +1046,10 @@ fn c_os_string_from_cstr(value: &CStr, field: &'static str) -> Result<OsString, 
         .map(OsString::from)
         .map_err(|_| Error::InvalidUtf8 { field })
 }
+
+#[cfg(test)]
+#[path = "video_tests.rs"]
+mod video_tests;
 
 #[cfg(test)]
 mod tests {

@@ -1,4 +1,4 @@
-//! Render MiniMax-H3 PPM frames and WAV audio. Use `video_mux` to make an MP4.
+//! Render MiniMax-H3 or LTX-2.5 frames and audio without launching an encoder.
 
 use std::error::Error;
 use std::path::PathBuf;
@@ -7,7 +7,7 @@ use clap::{ArgGroup, Parser, ValueEnum};
 use vllm_cpp::{VideoDevice, VideoEngine, VideoModelParams, VideoParams, VideoPartition};
 
 #[derive(Parser)]
-#[command(about = "Generate MiniMax-H3 video and audio from local checkpoints")]
+#[command(about = "Generate video and audio from local H3 or LTX-2.5 checkpoints")]
 #[command(group(ArgGroup::new("conditioning").required(true).args(["encoder", "prompt_embeds"])))]
 struct Args {
     /// Local `DiT` weights (GGUF, safetensors, or a shard directory).
@@ -30,9 +30,18 @@ struct Args {
     audio_vae: PathBuf,
     #[arg(long)]
     audio_vae_config: Option<PathBuf>,
-    /// Select the partition that matches the checkpoint.
+    /// Native family name; omit for artifact detection.
+    #[arg(long)]
+    family: Option<String>,
+    /// H3 partition matching the checkpoint. Omit for LTX.
     #[arg(long, value_enum)]
-    partition: Partition,
+    partition: Option<Partition>,
+    /// Native load setting, e.g. `pipeline_kind=distilled_two_stage` or `lora_path=adapter.safetensors`.
+    #[arg(long, value_parser = extra)]
+    load_extra: Vec<(String, String)>,
+    /// Native per-render setting, e.g. `image_crf=0` on an LTX image recipe.
+    #[arg(long, value_parser = extra)]
+    gen_extra: Vec<(String, String)>,
     #[arg(long, value_enum, default_value = "cpu")]
     device: Device,
     #[arg(long)]
@@ -48,7 +57,7 @@ struct Args {
     height: i32,
     #[arg(long, default_value_t = 5, value_parser = clap::value_parser!(i32).range(2..))]
     frames: i32,
-    #[arg(long, default_value_t = 2, value_parser = clap::value_parser!(i32).range(1..))]
+    #[arg(long, default_value_t = 2, value_parser = clap::value_parser!(i32).range(0..))]
     steps: i32,
     #[arg(long)]
     seed: Option<u64>,
@@ -75,7 +84,16 @@ enum Partition {
 #[derive(Clone, ValueEnum)]
 enum Device {
     Cpu,
-    Cuda,
+    #[value(alias = "cuda")]
+    Accelerator,
+}
+
+fn extra(input: &str) -> Result<(String, String), &'static str> {
+    let (key, value) = input.split_once('=').ok_or("expected KEY=VALUE")?;
+    if key.is_empty() {
+        return Err("expected a nonempty key");
+    }
+    Ok((key.to_owned(), value.to_owned()))
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -84,16 +102,24 @@ fn main() -> Result<(), Box<dyn Error>> {
         .with_dit_path(args.dit)?
         .with_video_vae_path(args.video_vae)?
         .with_audio_vae_path(args.audio_vae)?
-        .with_partition(match args.partition {
-            Partition::Fl2va => VideoPartition::Fl2va,
-            Partition::Ref2va => VideoPartition::Ref2va,
-        })
         .with_device(match args.device {
             Device::Cpu => VideoDevice::Cpu,
-            Device::Cuda => VideoDevice::Cuda,
+            Device::Accelerator => VideoDevice::Accelerator,
         })
         .with_dequant_bf16(args.dequant_bf16)
         .with_fp4_resident(args.fp4_resident);
+    if let Some(family) = args.family {
+        model = model.with_family(family)?;
+    }
+    if let Some(partition) = args.partition {
+        model = model.with_partition(match partition {
+            Partition::Fl2va => VideoPartition::Fl2va,
+            Partition::Ref2va => VideoPartition::Ref2va,
+        });
+    }
+    for (key, value) in args.load_extra {
+        model = model.with_extra(key, value)?;
+    }
     if let Some(path) = args.encoder {
         model = model.with_encoder_path(path)?;
     }
@@ -138,7 +164,11 @@ fn main() -> Result<(), Box<dyn Error>> {
         params = params.with_noise_augmentation(value);
     }
 
+    for (key, value) in args.gen_extra {
+        params = params.with_extra(key, value)?;
+    }
     let engine = VideoEngine::load(&model)?;
+    println!("Family: {}", engine.family());
     // Refuse existing paths, including symlinks, so old artifacts cannot be overwritten.
     std::fs::create_dir(&args.output_dir)?;
     let result = engine.generate(&params)?;
@@ -155,6 +185,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         result.sample_rate,
         result.audio_path.display()
     );
+    if let Some(path) = engine.last_phase_log()? {
+        println!("Phase log: {}", path.display());
+    }
     println!("Mux argv: {:?}", result.mux_argv);
     Ok(())
 }
