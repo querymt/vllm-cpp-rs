@@ -112,12 +112,9 @@ fn audio_diarization_diagnostics_preserve_standalone_asr() {
     assert_ne!(asr.transcribe(&request).unwrap().token_ids, [] as [i32; 0]);
 }
 
-#[test]
-#[ignore = "requires a local Sortformer GGUF and canonical 16 kHz PCM16 mono WAV"]
-fn audio_diarization_matches_native_with_local_model() {
-    let model = std::env::var_os("VLLM_CPP_TEST_DIAR_GGUF").unwrap();
-    let wav = std::path::PathBuf::from(std::env::var_os("VLLM_CPP_TEST_DIAR_WAV").unwrap());
-    let bytes = std::fs::read(&wav).unwrap();
+fn pcm16_mono_fixture(wav: &Path) -> Vec<f32> {
+    let bytes = std::fs::read(wav).expect("unable to read the test WAV");
+    assert!(bytes.len() >= 44 && bytes.len() % 2 == 0);
     assert_eq!(&bytes[0..4], b"RIFF");
     assert_eq!(&bytes[8..24], b"WAVEfmt \x10\0\0\0\x01\0\x01\0");
     assert_eq!(&bytes[24..28], &16_000_u32.to_le_bytes());
@@ -126,10 +123,18 @@ fn audio_diarization_matches_native_with_local_model() {
         bytes.len() - 44,
         u32::from_le_bytes(bytes[40..44].try_into().unwrap()) as usize
     );
-    let pcm: Vec<_> = bytes[44..]
+    bytes[44..]
         .chunks_exact(2)
         .map(|p| f32::from(i16::from_le_bytes([p[0], p[1]])) / 32768.0)
-        .collect();
+        .collect()
+}
+
+#[test]
+#[ignore = "requires a local Sortformer GGUF and canonical 16 kHz PCM16 mono WAV"]
+fn audio_diarization_matches_native_with_local_model() {
+    let model = std::env::var_os("VLLM_CPP_TEST_DIAR_GGUF").unwrap();
+    let wav = std::path::PathBuf::from(std::env::var_os("VLLM_CPP_TEST_DIAR_WAV").unwrap());
+    let pcm = pcm16_mono_fixture(&wav);
     let pcm_len = pcm_count(pcm.len(), 16_000).unwrap();
     let mut engine = DiarizationEngine::load(&model).unwrap();
     let native = DiarizationEngine::load(&model).unwrap();
@@ -186,6 +191,173 @@ fn audio_diarization_matches_native_with_local_model() {
         !first.unwrap().is_empty(),
         "use a fixture with audible speech"
     );
+}
+
+fn native_joint(
+    asr: &mut TranscriptionEngine,
+    diar: &mut DiarizationEngine,
+    input: TranscriptionInput<'_>,
+) -> (ffi::vllm_status, Result<Vec<SpeakerUtterance>, Error>) {
+    let mut out = ffi::vllm_sas_result {
+        utterances: ptr::null_mut(),
+        n_utterances: 0,
+    };
+    let status = match input {
+        TranscriptionInput::WavFile(path) => {
+            let path = path_to_cstring(path, "test WAV").unwrap();
+            // SAFETY: distinct live owners, a live C string, and writable output.
+            unsafe {
+                ffi::vllm_transcribe_and_diarize(
+                    asr.raw_mut(),
+                    diar.0.as_ptr(),
+                    path.as_ptr(),
+                    &raw mut out,
+                )
+            }
+        }
+        TranscriptionInput::Pcm {
+            samples,
+            sample_rate,
+        } => {
+            let count = pcm_count(samples.len(), sample_rate).unwrap();
+            // SAFETY: distinct live owners, count matches the PCM slice, and output is writable.
+            unsafe {
+                ffi::vllm_transcribe_and_diarize_pcm(
+                    asr.raw_mut(),
+                    diar.0.as_ptr(),
+                    samples.as_ptr(),
+                    count,
+                    16_000,
+                    &raw mut out,
+                )
+            }
+        }
+    };
+    let result = if let Err(error) = status_result(status) {
+        assert!(out.utterances.is_null());
+        assert_eq!(out.n_utterances, 0);
+        Err(error)
+    } else {
+        let guard = NativeUtterances(&mut out);
+        let count = usize::try_from(guard.0.n_utterances).unwrap();
+        // SAFETY: the guard owns the native array and all nested strings.
+        let utterances =
+            unsafe { output_slice(guard.0.utterances, count, "test utterances") }.unwrap();
+        Ok(utterances
+            .iter()
+            .map(|u| SpeakerUtterance {
+                speaker: u.speaker,
+                text: (!u.text.is_null()).then(|| {
+                    // SAFETY: non-null text is NUL-terminated and lives with the result.
+                    unsafe { CStr::from_ptr(u.text) }
+                        .to_str()
+                        .expect("native text is not UTF-8")
+                        .to_owned()
+                }),
+                start: u.start,
+                end: u.end,
+                confidence: u.conf,
+            })
+            .collect())
+    };
+    assert!(out.utterances.is_null());
+    assert_eq!(out.n_utterances, 0);
+    (status, result)
+}
+
+#[test]
+#[ignore = "requires diarization support, VLLM_CPP_TEST_DIAR_GGUF and a canonical VLLM_CPP_TEST_DIAR_WAV"]
+fn audio_joint_matches_native_with_local_owners() {
+    let model = std::env::var_os("VLLM_CPP_TEST_DIAR_GGUF").unwrap();
+    let wav = std::path::PathBuf::from(std::env::var_os("VLLM_CPP_TEST_DIAR_WAV").unwrap());
+    let pcm = pcm16_mono_fixture(&wav);
+    let wav = TranscriptionInput::WavFile(&wav);
+    let pcm = TranscriptionInput::Pcm {
+        samples: &pcm,
+        sample_rate: 16_000,
+    };
+    let asr_path = fixture().join("ctc");
+    let load_asr =
+        || TranscriptionEngine::load(&asr_path).unwrap_or_else(|_| panic!("test ASR load failed"));
+    let load_diar =
+        || DiarizationEngine::load(&model).unwrap_or_else(|_| panic!("test diarizer load failed"));
+    let (mut asr, mut diar) = (load_asr(), load_diar());
+    let (mut c_asr, mut c_diar) = (load_asr(), load_diar());
+    let standalone = |asr: &mut TranscriptionEngine, diar: &mut DiarizationEngine| {
+        let request = crate::TranscriptionParams::default()
+            .with_input(wav)
+            .unwrap();
+        assert!(
+            asr.transcribe(&request)
+                .is_ok_and(|r| !r.token_ids.is_empty()),
+            "standalone ASR control failed"
+        );
+        assert!(
+            diar.diarize(wav).is_ok_and(|r| !r.is_empty()),
+            "standalone diarizer control failed"
+        );
+    };
+    standalone(&mut asr, &mut diar);
+    standalone(&mut c_asr, &mut c_diar);
+
+    let missing = fixture().join("missing-joint-test.wav");
+    assert!(!missing.exists());
+    let mut results = Vec::new();
+    for (label, input) in [
+        ("WAV", wav),
+        ("PCM", pcm),
+        ("missing WAV", TranscriptionInput::WavFile(&missing)),
+        ("WAV after error", wav),
+        ("PCM after error", pcm),
+    ] {
+        let actual = asr.transcribe_and_diarize(&mut diar, input);
+        let (status, expected) = native_joint(&mut c_asr, &mut c_diar, input);
+        if label == "missing WAV" {
+            assert_ne!(status, ffi::vllm_status_VLLM_OK);
+        }
+        results.push((label, actual, status, expected));
+    }
+    standalone(&mut asr, &mut diar);
+    standalone(&mut c_asr, &mut c_diar);
+    drop((asr, diar, c_asr, c_diar));
+
+    for (label, actual, status, expected) in results {
+        match (actual, expected) {
+            (Ok(actual), Ok(expected)) => {
+                eprintln!(
+                    "joint {label}: status={status}, utterances={}",
+                    actual.len()
+                );
+                assert_eq!(actual.len(), expected.len(), "joint {label} count");
+                for (a, e) in actual.iter().zip(&expected) {
+                    assert_eq!(
+                        (
+                            a.speaker,
+                            a.start.to_bits(),
+                            a.end.to_bits(),
+                            a.confidence.to_bits()
+                        ),
+                        (
+                            e.speaker,
+                            e.start.to_bits(),
+                            e.end.to_bits(),
+                            e.confidence.to_bits()
+                        )
+                    );
+                    assert!(a.text == e.text, "joint {label} text differs");
+                }
+            }
+            (Err(actual), Err(expected)) => {
+                eprintln!("joint {label}: status={status}");
+                assert!(
+                    std::mem::discriminant(&actual) == std::mem::discriminant(&expected)
+                        && actual.to_string() == expected.to_string(),
+                    "joint {label} diagnostic differs"
+                );
+            }
+            _ => panic!("joint {label} success/error differs (C status {status})"),
+        }
+    }
 }
 
 #[test]
