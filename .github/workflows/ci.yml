@@ -138,22 +138,65 @@ jobs:
       - *checkout
       - *rust
       - run: cargo fetch --locked
-      - name: Reject invalid native build selections before configure
+      - name: Verify default features and native feature forwarding without SDKs
         run: |
-          expect_failure() {
-            local expected="$1"
-            shift
-            if cargo check --offline --locked -p vllm-cpp --no-default-features "$@" >failure.log 2>&1; then
-              echo "unexpected successful build: $*" >&2
+          feature_graph() {
+            cargo tree --offline --locked -e normal,build --depth 1 --prefix none --format '{p}|{f}' "$@"
+          }
+          expect_features() {
+            local graph="$1" package="$2" expected="$3" actual
+            actual=$(awk -F '|' -v package="$package" 'index($1, package " ") == 1 {print $2}' <<<"$graph")
+            if [[ "$actual" != "$expected" ]]; then
+              printf '%s: expected features %s, got %s\n' "$package" "$expected" "$actual" >&2
               return 1
             fi
-            grep -F "$expected" failure.log || { cat failure.log; return 1; }
           }
-          expect_failure 'enable exactly one'
-          expect_failure 'enable exactly one' --features bundled,system
-          expect_failure 'backend features only configure bundled' --features system,cuda
-          expect_failure 'configures only `bundled`' --features system,diarization
-          expect_failure 'requires VLLM_CPP_PARAKEET_CPP_DIR' --features bundled,diarization
+          graph=$(feature_graph -p vllm-cpp-sys)
+          expect_features "$graph" vllm-cpp-sys bundled,default
+          graph=$(feature_graph -p vllm-cpp)
+          expect_features "$graph" vllm-cpp bundled,default,hf
+          expect_features "$graph" vllm-cpp-sys bundled
+          for feature in system dynamic-link diarization cuda cuda-cutlass triton-aot rocm vulkan metal mlx; do
+            case "$feature" in
+              system) selection=system; expected=system ;;
+              cuda-cutlass) selection=bundled,cuda-cutlass; expected=bundled,cuda,cuda-cutlass ;;
+              triton-aot) selection=bundled,triton-aot; expected=bundled,cuda,triton-aot ;;
+              mlx) selection=bundled,mlx; expected=bundled,metal,mlx ;;
+              *) selection="bundled,$feature"; expected="$selection" ;;
+            esac
+            for package in vllm-cpp-sys vllm-cpp; do
+              graph=$(feature_graph -p "$package" --no-default-features --features "$selection")
+              expect_features "$graph" vllm-cpp-sys "$expected"
+              if [[ "$package" == vllm-cpp ]]; then
+                expect_features "$graph" "$package" "$expected"
+              fi
+            done
+          done
+      - name: Reject invalid native build selections before configure
+        run: |
+          unset DOCS_RS VLLM_CPP_CUDA_ARCHITECTURES VLLM_CPP_CUTLASS_DIR \
+            VLLM_CPP_PARAKEET_CPP_DIR VLLM_CPP_HIP_ARCHITECTURES ROCM_PATH HIPCXX
+          expect_failure() {
+            local expected="$1" output
+            shift
+            if output=$(cargo check --offline --locked -p "$package" --no-default-features "$@" 2>&1); then
+              echo "unexpected successful build: $package $*" >&2
+              return 1
+            fi
+            grep -F "$expected" <<<"$output" || { printf '%s\n' "$output" >&2; return 1; }
+          }
+          for package in vllm-cpp-sys vllm-cpp; do
+            expect_failure 'enable exactly one'
+            expect_failure 'enable exactly one' --features bundled,system
+            expect_failure 'backend features only configure bundled' --features system,cuda
+            expect_failure 'use a library built with diarization' --features system,diarization
+            expect_failure 'use a library built with ROCm' --features system,rocm
+            expect_failure 'requires VLLM_CPP_PARAKEET_CPP_DIR' --features bundled,diarization
+            expect_failure 'requires VLLM_CPP_CUDA_ARCHITECTURES' --features bundled,triton-aot
+            VLLM_CPP_CUDA_ARCHITECTURES=86 expect_failure 'requires VLLM_CPP_CUTLASS_DIR' --features bundled,cuda-cutlass
+            expect_failure 'requires VLLM_CPP_HIP_ARCHITECTURES' --features bundled,rocm
+            VLLM_CPP_HIP_ARCHITECTURES=gfx1152 expect_failure 'requires ROCM_PATH' --features bundled,rocm
+          done
 
   diarization:
     runs-on: ubuntu-24.04
@@ -211,14 +254,23 @@ jobs:
       - name: Run offline tiers A-C
         run: cargo test --locked --workspace --lib --tests
 
-  macos-metal:
+  macos:
+    name: macos-${{ matrix.variant }}
     runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [cpu, metal]
     steps:
       - *checkout
       - *rust
       - run: brew install ccache
-      - *native-cache
+      - *matrix-cache
+      - name: Run offline tiers A-C with default CPU features
+        if: matrix.variant == 'cpu'
+        run: cargo test --locked --workspace --lib --tests
       - name: Run offline tiers A-C with Metal compiled in
+        if: matrix.variant == 'metal'
         run: cargo test --locked --workspace --lib --tests --features metal
 
   cuda:
@@ -269,11 +321,11 @@ jobs:
         with:
           python-version: '3.12'
       - name: Install the MLX SDK
-        # Homebrew's MLX 0.32 changed the buffer API used by vllm.cpp v0.0.2.
+        # 0.31.2 is the SDK tested with the pinned native revision.
         run: |
           python -m pip install --only-binary=:all: --target "$RUNNER_TEMP/mlx-sdk" mlx-metal==0.31.2
       - *native-cache
-      - name: Run offline tests and launch an example with MLX linked
+      - name: Run offline tests and smoke-test MLX loading (not GPU inference)
         run: |
           export MLX_ROOT="$RUNNER_TEMP/mlx-sdk/mlx"
           unset DYLD_LIBRARY_PATH DYLD_FALLBACK_LIBRARY_PATH
