@@ -66,6 +66,31 @@ native completion boundary. For Kimi/Nemotron-style pre-tokenized requests,
 render the chat template and tokenize with the selected checkpoint first, then
 pass the resulting IDs to `token_completion`. Do not reuse IDs from another model.
 
+### Audio
+
+`transcribe -- --model ./parakeet audio.wav` uses a local Parakeet safetensors
+checkpoint. With a diarization-enabled build, use `transcribe -- --diarize
+./sortformer.gguf audio.wav` for standalone segmentation. Add `--speakers
+./sortformer.gguf` to an ASR command to call native joint transcription; use a
+16 kHz mono PCM16 WAV with a standard 44-byte header for that path. At this pin,
+the ASR directory may load for standalone transcription but leave the joint
+context unset. Native can then return success with no utterances, which the
+wrapper preserves. Positive speaker attribution is not verified.
+
+Use `cargo run -p vllm-cpp --example synthesize -- --model ./checkpoint --inspect`
+to inspect the resolved family, device, sample rate and reference requirement.
+For IndexTTS, provide `--family indextts2 --text 'Hello' --language en
+--reference-pcm reference.f32le --out speech.wav` with the original checkpoint
+metadata and tokenizer, converted sibling safetensors (including conditioning
+assets), and mono 16 kHz little-endian float32 PCM. For MiniMax-Music3, provide
+`--family minimax-music3 --lyrics '[Verse] Morning light' --description 'Acoustic pop'
+--duration 2 --steps 4 --seed 42 --out music.wav` with the complete modular checkpoint.
+Omitting `--guidance` selects the native default; `--guidance 0` is explicit.
+Check the resolved device rather than assuming `--accelerator` was granted:
+this pin's IndexTTS loader reports CPU even when asked for an accelerator.
+These waveform and speaker checks require local model assets and do not run in
+ordinary offline tests. The examples do not download speech or diarizer assets.
+
 ### Text analysis
 
 Run NER with a local GLiNER2.5 `BoundaryExtractor` checkpoint. This command uses

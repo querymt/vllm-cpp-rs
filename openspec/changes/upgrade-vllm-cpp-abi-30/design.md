@@ -92,6 +92,7 @@ Preserve load serialization until native safety is demonstrated. Do not infer `S
 
 ## Risks / Trade-offs
 
+- **Joint transcription:** The ASR directory probe succeeded for standalone transcription but failed the GGUF context load. Source inspection at `src/capi/vllm_c.cpp:909`, `:1725` and `:1791` indicates both joint paths can return success with no utterances when the context is null. The C API cannot distinguish that result from legitimate emptiness. Preserve it; do not claim verified speaker attribution.
 - **Native CI:** the selected upstream [run](https://github.com/localai-org/vllm.cpp/actions/runs/49350580969) failed its macOS Metal/MLX compilation step. Check that lane early. Do not assume a binding defect or silently disable it.
 - **Native limitations:** recheck context admission, concurrent loads, async history, non-greedy `+inf`, Vulkan pooling and token bounds, CUTLASS batching, BF16 tolerance, Metal routing and repeat MLX output. Compare with direct C on the same build. Use isolated native checks for potentially unsafe cases. Keep limitations until disproved; do not demand identical floating-point tokens across backends.
 - **Large fixtures and scarce devices:** prefer synthetic or small redistributable fixtures. Record unavailable models or SDKs as missing evidence, not a pass. A test double proves conversion or cleanup, not real inference.
