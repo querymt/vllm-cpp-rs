@@ -199,15 +199,10 @@ model or device.
   Path-based loaders check and return an error before constructing defaults.
   If constructing parameters yourself for a system library, compare
   `abi_version()` and `expected_abi_version()` first.
-- Qwen3-0.6B on an Apple M2 Pro reached about 92 tok/s with Metal (`Auto`)
-  versus 11 on two CPU threads, including prefill, with identical measured text.
-  Across both checks, 13 of 14 four-request Metal batches matched serial
-  results; one differed in later tokens but remained coherent. Native Metal
-  supports only OPT and Qwen3; `Auto` silently falls back to CPU for Gemma 3 and
-  other architectures. Neither the C API nor `Device` can require Metal.
-- Native v0.0.2 MLX can return corrupted text with status 0 on repeat requests
-  (starting with the second) and in concurrent batches, even through the C API.
-  MLX is not ready for use. `VT_OP_PROVIDER_DISABLE=mlx` avoids the corruption by
-  using native Metal. `VT_METAL_SYNC_DISPATCH=1` is a slow diagnostic that avoided
-  the corruption in these tests, not a fix.
-  See [MLX deployment](../vllm-cpp-sys/README.md#mlx-runtime) for the `mlx` feature's runtime files.
+- ABI 30 Metal ran Qwen3-0.6B with coherent output and occasional differences
+  between serial and concurrent callers. `Auto` can fall back to CPU; neither
+  the C API nor `Device` can require Metal.
+- MLX 0.31.2 deploys in both bundled modes but returns corrupt output on
+  repeated and concurrent requests in both C and Rust despite status 0. See
+  [backend evidence](../vllm-cpp-sys/README.md#known-limitations) and
+  [MLX deployment](../vllm-cpp-sys/README.md#mlx-runtime).
