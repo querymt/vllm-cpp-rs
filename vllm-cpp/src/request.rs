@@ -85,6 +85,7 @@ impl Engine {
         let (raw_params, logits_processor) = params.for_request(self.inner.raw.as_ptr().addr())?;
         let callback = Arc::new(AsyncCallbackState::new(callback));
         let mut output = ptr::null_mut();
+        self.inner.mark_acceptance_unfenced();
         // SAFETY: the engine is retained by the returned Request, native code
         // copies prompt/parameters before returning, and Arc::as_ptr stays valid
         // even during submission and moves. Native code starts delivery only on

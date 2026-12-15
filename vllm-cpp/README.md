@@ -52,11 +52,19 @@ accepts a local or Hub Parakeet snapshot; video generation uses local checkpoint
 | --- | --- |
 | Load once, complete, then stream | `cargo run -p vllm-cpp --example usage -- --model ./gemma` |
 | One-shot or interactive completion/chat | `cargo run -p vllm-cpp --example cli -- --model ./gemma --chat --interactive --stream` |
+| Continue model-specific token IDs | `cargo run -p vllm-cpp --example token_completion -- --model ./model --max-tokens 8 ID...` |
 | Share one engine across threads | `cargo run -p vllm-cpp --example concurrent -- --model ./gemma` |
 | Batch embeddings and compare rows | `cargo run -p vllm-cpp --example embeddings -- --model ./embed "a cat" "a dog"` |
 | Transcribe a WAV with Parakeet | `cargo run -p vllm-cpp --example transcribe -- --model ./parakeet audio.wav` |
 | Render MiniMax-H3 frames and audio | `cargo run -p vllm-cpp --example video_generate -- --dit dit.gguf --video-vae video.safetensors --audio-vae audio.safetensors --partition fl2va --encoder ./encoder --prompt "Waves on a shore" --output-dir ./render` |
 | Print ffmpeg argv; add `--run` to mux | `cargo run -p vllm-cpp --example video_mux -- --frames './render/frame_%06d.ppm' --audio ./render/audio.wav --out clip.mp4` |
+
+For repeated speculative statistics, pass `--interactive --stats` to `cli`
+with `--speculative-config '{"method":"ngram","num_speculative_tokens":2}'`.
+The counters are cumulative; each read needs the sole engine handle and a
+native completion boundary. For Kimi/Nemotron-style pre-tokenized requests,
+render the chat template and tokenize with the selected checkpoint first, then
+pass the resulting IDs to `token_completion`. Do not reuse IDs from another model.
 
 ## Tests
 
@@ -84,9 +92,12 @@ The accelerator observations are from v0.0.2 and have not been requalified on AB
   out-of-range IDs; Vulkan's embedding gather can read out of bounds.
 - Forcing a token with `+inf` works only with greedy sampling. Non-greedy CPU and
   CUDA sampling produces `NaN` in native softmax and emits token ID 0.
-- Keep text and pre-tokenized prompts within the effective `max_model_len`, even
-  with the default context. An overlong prompt can cause a native heap buffer
-  overflow in v0.0.2, fixed upstream after v0.0.2. The bindings do not check length.
+- ABI 30 rejects text, token, and rendered-chat prompts that fill or exceed the
+  effective context, leaving no room to generate. The bindings surface the
+  native diagnostic without truncating the request.
+- At this pin, blocking chat supports media on compatible models, but native
+  streaming rejects processed media before delivering any events. Text-only
+  streaming remains available.
 - Vulkan embeddings fail. `cuda-cutlass` can change output when batching, and
   native CUDA BF16 cuBLASLt misses its tolerance, so greedy text can differ from CPU.
 - Native async scheduling supplies empty token history to logits processors.

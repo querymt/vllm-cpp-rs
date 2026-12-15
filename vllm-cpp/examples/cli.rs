@@ -6,7 +6,9 @@ use std::path::PathBuf;
 
 use clap::{ArgGroup, Args, Parser};
 use serde_json::{json, Value};
-use vllm_cpp::{Engine, FinishReason, SamplingParams, StreamControl, StructuredOutput};
+use vllm_cpp::{
+    Engine, FinishReason, ModelParams, SamplingParams, StreamControl, StructuredOutput,
+};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -16,6 +18,10 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
     if cfg!(feature = "hf") { &["model", "hf_repo"][..] } else { &["model"][..] }
 )))]
 #[command(group(ArgGroup::new("constraint").args(["choice", "regex", "json_schema"])))]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "these are independent CLI flags"
+)]
 struct Cli {
     /// Local model directory or standalone GGUF.
     #[arg(long)]
@@ -57,6 +63,15 @@ struct Cli {
     /// Read a JSON Schema from this file and constrain output to it.
     #[arg(long)]
     json_schema: Option<PathBuf>,
+    /// Native speculative decoding configuration, as JSON.
+    #[arg(long)]
+    speculative_config: Option<String>,
+    /// Native KV-cache storage dtype.
+    #[arg(long)]
+    kv_cache_dtype: Option<String>,
+    /// Print cumulative speculative counters after each blocking completion.
+    #[arg(long, conflicts_with_all = ["chat", "stream", "stop"])]
+    stats: bool,
     #[command(flatten)]
     sampling: Sampling,
 }
@@ -228,7 +243,19 @@ fn main() -> Result<()> {
         .as_ref()
         .map(|path| -> Result<Value> { Ok(serde_json::from_reader(std::fs::File::open(path)?)?) })
         .transpose()?;
-    let engine = Engine::load(args.model_path()?)?;
+    let actual = vllm_cpp::abi_version();
+    let expected = vllm_cpp::expected_abi_version();
+    if actual != expected {
+        return Err(vllm_cpp::Error::AbiMismatch { expected, actual }.into());
+    }
+    let mut model = ModelParams::default().with_model_path(args.model_path()?)?;
+    if let Some(config) = &args.speculative_config {
+        model = model.with_speculative_config(config)?;
+    }
+    if let Some(dtype) = &args.kv_cache_dtype {
+        model = model.with_kv_cache_dtype(dtype)?;
+    }
+    let mut engine = Engine::load_with_params(&model)?;
     let params = if args.chat {
         None
     } else {
@@ -238,6 +265,15 @@ fn main() -> Result<()> {
     let mut run = |prompt: &str| -> Result<()> {
         if let Some(params) = &params {
             complete(&engine, params, prompt, args.stream)?;
+            if args.stats {
+                let counters = engine.speculative_acceptance()?;
+                eprintln!(
+                    "drafts proposed: {}, accepted: {}, drafted steps: {}",
+                    counters.drafts_proposed,
+                    counters.drafts_accepted,
+                    counters.drafted_request_steps
+                );
+            }
         } else {
             messages.push(json!({"role": "user", "content": prompt}));
             let request = args.chat_request(&messages, schema.as_ref());

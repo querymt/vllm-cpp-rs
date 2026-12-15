@@ -27,11 +27,11 @@ Start only after owner review. Use the exact native revision in [design.md](desi
 
 ## 4. Model controls and generation
 
-- [ ] 4.1 Add builder/getter coverage for weight offload JSON, cache dtype and sliding window. Compare default, disable and enable encodings with C; test separate KV-transfer settings and native refusals.
-- [ ] 4.2 Expose language-only, modality limits and projector path. Compare Rust with C on identical image-and-text input: blocking success, streaming native runtime error with its diagnostic and zero callbacks, then successful text-only streaming. Check rejected inputs, omitted versus explicit template kwargs, reserved names and tool behavior with raw and serde inputs.
-- [ ] 4.3 Add cumulative speculative counters and preserve native configuration JSON. Verify zero/idle reads, repeat reads, invalid task handling and one supported speculative run with meaningful deltas. Document concurrency guarantees.
-- [ ] 4.4 Extend tiny-model tests for text, token and rendered-chat admission at and beyond context limits. Check native refusal, recovery, structured output and streaming termination; refresh the prompt limitation note from measured behavior.
-- [ ] 4.5 Reuse `cli` and a compact token example for configuration, repeated requests, statistics and Kimi/Nemotron-style token input. Verify help and a deterministic input/output fixture; keep HF and local invocations documented.
+- [x] 4.1 Add builder/getter coverage for weight offload JSON, cache dtype and sliding window. Compare default, disable and enable encodings with C; test separate KV-transfer settings and native refusals.
+- [x] 4.2 Expose language-only, modality limits and projector path. Compare Rust with C on identical image-and-text input: blocking success, streaming native runtime error with its diagnostic and zero callbacks, then successful text-only streaming. Check rejected inputs, omitted versus explicit template kwargs, reserved names and tool behavior with raw and serde inputs.
+- [x] 4.3 Add cumulative speculative counters and preserve native configuration JSON. Verify zero/idle reads, repeat reads, invalid task handling and one supported speculative run with meaningful deltas. Document concurrency guarantees.
+- [x] 4.4 Extend tiny-model tests for text, token and rendered-chat admission at and beyond context limits. Check native refusal, recovery, structured output and streaming termination; refresh the prompt limitation note from measured behavior.
+- [x] 4.5 Reuse `cli` and a compact token example for configuration, repeated requests, statistics and Kimi/Nemotron-style token input. Verify help and a deterministic input/output fixture; keep HF and local invocations documented.
 
 ## 5. Text analysis
 
