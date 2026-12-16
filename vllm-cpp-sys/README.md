@@ -55,16 +55,54 @@ SDKs or compilers. Add `dynamic-link` for a bundled shared library. Deployed
 applications need the ROCm runtime and math libraries discoverable by the
 system loader in either link mode.
 
-**Build/link qualification only.** Release C and Rust consumers built, linked,
-and launched with ROCm 7.2.3 in both bundled link modes. Qwen3-0.6B inference on
-`gfx1152` aborted before emitting tokens in both APIs: the tested rocBLAS 7.2.3
-package lacks matching Tensile data. This is a native runtime failure, not a
-Rust divergence. Successful GPU kernel execution, repeated generation results,
-and CPU fallback behavior remain unverified.
+On NixOS, a vendor SDK's unwrapped `clang++` cannot find the host C++ standard
+library or glibc by itself. Pass the host toolchain paths in the build
+environment; no system-wide changes are needed. Read the paths from the host
+`c++`, for example with `c++ -xc++ -E -v /dev/null` and
+`c++ -print-file-name=crt1.o`:
+
+- `HIPFLAGS`: add `-idirafter` for the libstdc++ include directory, its target
+  and `backward` subdirectories, and the glibc headers. Add `-B` and `-L` for the
+  glibc and GCC library directories. Do not put `-Wl,...` flags here: native HIP
+  sources build with `-Werror`, which rejects unused linker flags.
+- `LDFLAGS`: the same `-B` and `-L` flags, plus `-Wl,-dynamic-linker=` with the
+  host glibc loader and an rpath to the libstdc++ directory. CMake's HIP
+  compiler check needs these to link. If that check cannot identify the
+  compiler, HIP sources are built without C++20 and fail to compile.
+- At run time, put the SDK `lib` directory and the libstdc++ directory on
+  `LD_LIBRARY_PATH`.
+
+**Tested SDKs.** These are tested prerequisites, not pins. The crates neither
+select nor download an SDK. Both SDKs were tested on a Radeon 840M (`gfx1152`):
+
+- **ROCm 7.2.3 from Nixpkgs:** build, link and launch only. Release C and Rust
+  consumers built, linked and launched in both bundled link modes. Qwen3-0.6B
+  inference then aborted before emitting tokens in both APIs, because that
+  rocBLAS package has no `gfx1152` Tensile data. This is a native runtime
+  failure, not a Rust divergence. The later Nixpkgs rocBLAS 7.2.4 package
+  listing also has no `gfx1152` Tensile data; it was not run.
+- **AMD TheRock 7.14.1 `gfx1152` Linux tarball from AMD's tarball index:** its
+  manifest reports package version `7.14.1rc0`. AMD publishes no checksum or
+  signature for these tarballs; integrity rests on the HTTPS download from AMD.
+  The compiler, runtime and math libraries all came from that tarball. Release C
+  and Rust Qwen3-0.6B runs used `Device::Auto`, greedy decoding, four tokens
+  from prompt token 9707, and three calls on one engine. Both returned `[21806, 0, 358, 2776]` on every call in
+  both bundled link modes, matching a forced-CPU run.
+  - A `rocprofv3 --kernel-trace` run showed identical GPU kernel names and call
+    counts on the `gfx1152` agent for C and Rust in both modes, including rocBLAS
+    Tensile GEMM kernels.
+  - Every native operation selection reported the ROCm device, not CPU.
+  - The traced Tensile GEMM came from rocBLAS's `gfx1152` "fallback" Tensile
+    library, which holds generic, untuned GPU solutions. It ran on the GPU and is
+    unrelated to CPU fallback.
+  - Performance was not evaluated, including that of the fallback Tensile
+    kernels. Other models, longer or concurrent generation, and other GPUs are
+    untested.
 
 Use `Device::Auto` (C `device = 0`) for native accelerator selection. It does
 not require ROCm and may choose CPU. `VT_OP_PROVIDER_STATS=1` reports native
-operation selection; a successful model load is not dispatch proof. Run this
+operation selection; a successful model load is not dispatch proof. The SDK's
+`rocprofv3 --kernel-trace` lists actual GPU kernel dispatches. Run this
 opt-in repeatability test only with a ROCm stack that supports your GPU and a
 local Qwen3-0.6B safetensors snapshot:
 
