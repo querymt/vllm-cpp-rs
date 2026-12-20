@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Start the `0.0.3-pre` cycle and track vllm.cpp main at `c68008bfb` (ABI 30 unchanged).
+
 ## [0.0.2] - 2026-12-15
 
 - Track vllm.cpp v0.0.2 (ABI 17), with bindings for all 35 C functions; ABI-10 system libraries are incompatible.
