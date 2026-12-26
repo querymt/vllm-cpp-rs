@@ -28,7 +28,7 @@ or standalone GGUF. The [crate's examples](vllm-cpp/README.md#examples) give com
 | Vulkan | `vulkan` | Linux x86_64/aarch64 | Shipped shaders and runtime loader verified; Qwen3-0.6B generation and synthetic Llama pooling on RTX 3090 |
 | Metal | `metal` | macOS arm64 | Profiled Qwen3-0.6B dispatch on M2 Pro; C/Rust serial agreement, occasional coherent concurrent differences |
 | MLX | `mlx` (enables `metal`) | macOS arm64 | MLX 0.31.2 loads in both bundled link modes; repeated and concurrent requests return corrupt output in C and Rust |
-| ROCm (experimental) | `rocm` | Linux x86_64/aarch64 | Both bundled modes link and launch; inference aborts on `gfx1152` with the tested rocBLAS 7.2.3 package |
+| ROCm (experimental) | `rocm` | Linux x86_64/aarch64 | Qwen3-0.6B on Radeon 840M (`gfx1152`): GPU dispatch and C/Rust agreement in both bundled modes with AMD TheRock 7.14.1; Nixpkgs ROCm 7.2.3 aborts (no `gfx1152` Tensile data) |
 
 See the [sys crate guide](vllm-cpp-sys/README.md#backends) for SDK requirements,
 [MLX deployment](vllm-cpp-sys/README.md#mlx-runtime) and [ROCm setup](vllm-cpp-sys/README.md#bundled-rocmhip).
