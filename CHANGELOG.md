@@ -1,8 +1,8 @@
 # Changelog
 
-## Unreleased
+## [0.0.3-pre.1] - Unreleased
 
-- Start the `0.0.3-pre` cycle and track vllm.cpp main at `c68008bfb` (ABI 30 unchanged).
+- First release candidate for 0.0.3, targeting vllm.cpp `c68008bfb` (ABI 30).
 
 ## [0.0.2] - 2026-12-15
 

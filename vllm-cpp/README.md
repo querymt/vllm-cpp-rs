@@ -1,6 +1,12 @@
 # vllm-cpp
 
-Safe Rust bindings for [vllm.cpp](https://github.com/localai-org/vllm.cpp) at `362df8624f63` (ABI 30).
+Safe Rust bindings for [vllm.cpp](https://github.com/localai-org/vllm.cpp) at `c68008bfb7f8` (ABI 30).
+
+Once the release candidate is available on crates.io, add it with:
+
+```sh
+cargo add 'vllm-cpp@=0.0.3-pre.1'
+```
 
 ```rust,no_run
 use vllm_cpp::{Device, Engine, HuggingFaceModel, ModelParams, SamplingParams};
