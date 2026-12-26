@@ -8,7 +8,7 @@ use clap::Parser;
 use vllm_cpp::{compose_video_mux_argv, VideoMuxParams};
 
 #[derive(Parser)]
-#[command(about = "Print the ffmpeg arguments for muxing MiniMax-H3 artifacts")]
+#[command(about = "Print the ffmpeg arguments for muxing video artifacts")]
 struct Args {
     /// Printf-style pattern, e.g. frame_%06d.ppm.
     #[arg(long)]
