@@ -1,6 +1,6 @@
 # Changelog
 
-## [0.0.3-pre.1] - Unreleased
+## [0.0.3-pre.1] - 2026-12-26
 
 - First release candidate for 0.0.3, targeting vllm.cpp `c68008bfb` (ABI 30).
 
