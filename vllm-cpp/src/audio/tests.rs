@@ -422,6 +422,25 @@ fn audio_diarization_copies_order_and_releases_native_allocation() {
 }
 
 #[test]
+fn audio_diarization_releases_nonnull_empty_result() {
+    check_abi().unwrap();
+    // The native JSON parser allocates one byte for zero segments. This is
+    // an ownership fixture, not an inference result.
+    let mut out = ffi::vllm_diarization {
+        segments: c_copy(&[0_u8]).cast(),
+        n_segments: 0,
+    };
+    let segments = {
+        let guard = NativeDiarization(&mut out);
+        assert!(!guard.0.segments.is_null());
+        guard.copy_segments().unwrap()
+    };
+    assert_eq!(segments, []);
+    assert!(out.segments.is_null());
+    assert_eq!(out.n_segments, 0);
+}
+
+#[test]
 fn audio_waveform_copies_planar_samples_and_length_delimited_bytes() {
     check_abi().unwrap();
     let samples = [-0.5_f32, 0.0, 0.25, 0.5, -0.75, 0.0];
