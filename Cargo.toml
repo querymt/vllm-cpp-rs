@@ -3,7 +3,7 @@ members = ["vllm-cpp", "vllm-cpp-sys"]
 resolver = "3"
 
 [workspace.package]
-version = "0.0.3-pre"
+version = "0.0.3-pre.1"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/querymt/vllm-cpp-rs"
@@ -17,4 +17,4 @@ missing_debug_implementations = { level = "warn" }
 pedantic = { level = "warn" }
 
 [workspace.dependencies]
-vllm-cpp-sys = { version = "=0.0.3-pre", path = "vllm-cpp-sys", default-features = false }
+vllm-cpp-sys = { version = "=0.0.3-pre.1", path = "vllm-cpp-sys", default-features = false }
