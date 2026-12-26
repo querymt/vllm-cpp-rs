@@ -64,7 +64,8 @@ mod request;
 pub use callback::{StreamControl, StreamEvent, StreamOutcome};
 pub use engine::{
     compose_video_mux_argv, Completion, EmbeddingEngine, EmbeddingResult, Engine, FinishReason,
-    TokenCompletion, Transcription, TranscriptionEngine, VideoEngine, VideoResult,
+    SpeculativeAcceptance, TokenCompletion, Transcription, TranscriptionEngine, VideoEngine,
+    VideoResult,
 };
 pub use error::Error;
 #[cfg(feature = "hf")]
