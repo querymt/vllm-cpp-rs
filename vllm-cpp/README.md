@@ -188,8 +188,11 @@ model or device.
 - At this pin, blocking chat supports media on compatible models, but native
   streaming rejects processed media before delivering any events. Text-only
   streaming remains available.
-- CUDA BF16 cuBLASLt tolerance misses and late-token differences with CUTLASS
-  batching were observed on v0.0.2. They have not been rechecked on ABI 30.
+- On ABI 30, Qwen3-0.6B greedy outputs matched direct C in serial, repeated,
+  and batched runs on an RTX 3090 with `cuda`, `triton-aot`, and `cuda-cutlass`.
+  One of the two CUTLASS prompts diverged late between serial and batched runs
+  in both callers. Separate native BF16 cuBLASLt tests missed their tolerance;
+  text parity does not guarantee numerical parity with CPU.
 - Native async scheduling supplies empty token history to logits processors.
   The C model parameters do not expose an async-scheduling switch.
 - Native parameter `Default` implementations panic on an ABI mismatch.
