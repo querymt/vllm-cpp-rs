@@ -6,6 +6,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 const SHARED: bool = cfg!(feature = "dynamic-link");
+const DIARIZATION: bool = cfg!(feature = "diarization");
+const PARAKEET_LIBS: [&str; 4] = ["parakeet", "ggml", "ggml-cpu", "ggml-base"];
 const CUDA: bool = cfg!(feature = "cuda");
 const CUTLASS: bool = cfg!(feature = "cuda-cutlass");
 const TRITON: bool = cfg!(feature = "triton-aot");
@@ -36,6 +38,10 @@ fn main() {
     let macos = os == "macos";
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
 
+    assert!(
+        !(system && DIARIZATION),
+        "`diarization` configures only `bundled`; for `system`, use a library built with diarization"
+    );
     assert!(
         !(system && (CUDA || VULKAN || METAL)),
         "backend features only configure bundled builds; configure the system library separately"
@@ -114,7 +120,6 @@ fn build_bundled(out: &Path) {
         "VLLM_CPP_BUILD_EXAMPLES",
         "VLLM_CPP_SERVER",
         "VLLM_CPP_HF_DOWNLOAD",
-        "VLLM_CPP_WITH_DIARIZATION",
         "VLLM_CPP_HIP",
         "VLLM_CPP_TENSTORRENT",
         "VLLM_CPP_BENCH_PROFILE_CONTROL",
@@ -122,6 +127,7 @@ fn build_bundled(out: &Path) {
         cmake.define(name, "OFF");
     }
     for (name, enabled) in [
+        ("VLLM_CPP_WITH_DIARIZATION", DIARIZATION),
         ("VLLM_CPP_CUDA", CUDA),
         ("VLLM_CPP_METAL", METAL),
         ("VLLM_CPP_VULKAN", VULKAN),
@@ -129,6 +135,9 @@ fn build_bundled(out: &Path) {
         ("VLLM_CPP_TRITON", TRITON),
     ] {
         cmake.define(name, if enabled { "ON" } else { "OFF" });
+    }
+    if DIARIZATION {
+        configure_diarization(&mut cmake);
     }
     if CUDA {
         configure_cuda(&mut cmake, out);
@@ -153,10 +162,19 @@ fn build_bundled(out: &Path) {
         println!("cargo:rustc-link-lib=dylib=vllm");
     } else {
         link_static("vllm", "blake3_vendored");
+        if DIARIZATION {
+            for name in PARAKEET_LIBS {
+                println!("cargo:rustc-link-lib=static={name}");
+            }
+        }
         if CUDA {
             link_cuda_dependencies(&cache);
         }
     }
+    link_sanitizers(&sanitizer);
+}
+
+fn link_sanitizers(sanitizer: &std::ffi::OsStr) {
     for name in sanitizer.to_string_lossy().split(',') {
         match name {
             "address" => println!("cargo:rustc-link-lib=asan"),
@@ -165,6 +183,36 @@ fn build_bundled(out: &Path) {
             _ => {}
         }
     }
+}
+
+fn configure_diarization(cmake: &mut cmake::Config) {
+    let source = absolute_path(build_env("VLLM_CPP_PARAKEET_CPP_DIR").expect(
+        "`diarization` requires VLLM_CPP_PARAKEET_CPP_DIR pointing to the pinned Parakeet checkout",
+    ));
+    for (input, hint) in [
+        ("CMakeLists.txt", "use the pinned Parakeet checkout"),
+        (
+            "include/parakeet_capi.h",
+            "use the pinned Parakeet checkout",
+        ),
+        (
+            "third_party/ggml/CMakeLists.txt",
+            "initialize Parakeet's pinned ggml submodule",
+        ),
+    ] {
+        let file = source.join(input);
+        assert!(file.is_file(), "missing {}: {hint}", file.display());
+    }
+    for input in ["CMakeLists.txt", "src", "include", "third_party"] {
+        watch(source.join(input));
+    }
+    // Keep Parakeet's CPU archives independent of optional host SDKs/runtimes.
+    cmake
+        .define("VLLM_CPP_PARAKEET_CPP_DIR", source)
+        .define("PARAKEET_SHARED", "OFF")
+        .define("GGML_OPENMP", "OFF")
+        .define("GGML_ACCELERATE", "OFF")
+        .define("GGML_BLAS", "OFF");
 }
 
 fn configure_cuda(cmake: &mut cmake::Config, out: &Path) {
@@ -318,6 +366,11 @@ fn link_system(out: &Path, macos: bool) {
         }
     };
     let vllm = lib_dir.join(filename);
+    assert!(
+        vllm.is_file(),
+        "missing {}; set VLLM_CPP_LIB_DIR to the directory containing {filename}",
+        vllm.display()
+    );
     watch_file(&vllm);
     if SHARED {
         link_search(&lib_dir);
@@ -332,35 +385,46 @@ fn link_system(out: &Path, macos: bool) {
             "missing {}; set VLLM_CPP_BLAKE3_LIB_DIR to the directory containing the matching BLAKE3 archive",
             blake3.display()
         );
-        watch(&blake3);
-
-        // rustc links archives by name. Give the two selected files private names so
-        // neither input directory can shadow the other archive in the search path.
-        for (src, name) in [
-            (&vllm, "vllm_cpp_sys_vllm"),
-            (&blake3, "vllm_cpp_sys_blake3"),
-        ] {
-            let dst = out.join(format!("lib{name}.a"));
-            // fs::copy preserves permissions; the previous copy may be read-only.
-            if let Err(error) = fs::remove_file(&dst) {
-                assert_eq!(
-                    error.kind(),
-                    std::io::ErrorKind::NotFound,
-                    "could not remove {}: {error}",
-                    dst.display()
-                );
-            }
-            fs::copy(src, &dst).unwrap_or_else(|err| {
-                panic!(
-                    "could not copy {} to {}: {err}",
-                    src.display(),
-                    dst.display()
-                )
-            });
-        }
+        // Private names keep other native search paths from shadowing the selection.
+        stage_archive(out, &vllm, "vllm_cpp_sys_vllm");
+        stage_archive(out, &blake3, "vllm_cpp_sys_blake3");
         link_search(out);
         link_static("vllm_cpp_sys_vllm", "vllm_cpp_sys_blake3");
+        if let Some(dir) = build_env("VLLM_CPP_PARAKEET_LIB_DIR").map(absolute_path) {
+            for name in PARAKEET_LIBS {
+                let archive = dir.join(format!("lib{name}.a"));
+                assert!(
+                    archive.is_file(),
+                    "missing {} in VLLM_CPP_PARAKEET_LIB_DIR",
+                    archive.display()
+                );
+                let private = format!("vllm_cpp_sys_{name}");
+                stage_archive(out, &archive, &private);
+                println!("cargo:rustc-link-lib=static={private}");
+            }
+        }
     }
+}
+
+fn stage_archive(out: &Path, src: &Path, name: &str) {
+    watch(src);
+    let dst = out.join(format!("lib{name}.a"));
+    // fs::copy preserves permissions; the previous copy may be read-only.
+    if let Err(error) = fs::remove_file(&dst) {
+        assert_eq!(
+            error.kind(),
+            std::io::ErrorKind::NotFound,
+            "could not remove {}: {error}",
+            dst.display()
+        );
+    }
+    fs::copy(src, &dst).unwrap_or_else(|error| {
+        panic!(
+            "could not copy {} to {}: {error}",
+            src.display(),
+            dst.display()
+        )
+    });
 }
 
 fn check_system_header(header: &Path) {

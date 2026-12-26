@@ -113,7 +113,7 @@ jobs:
           cache-directories: .ccache
       - name: Test bundled dynamic linking
         if: matrix.variant == 'bundled-dynamic'
-        run: cargo test --locked -p vllm-cpp-sys --tests --features dynamic-link
+        run: cargo test --locked --workspace --lib --tests --features dynamic-link
       - name: Build and test a standalone CMake install (static and shared)
         if: matrix.variant == 'system'
         run: |
@@ -127,10 +127,63 @@ jobs:
           cmake --build target/native-system --target install
           export VLLM_CPP_ROOT="$prefix"
           # Upstream installs both forms of vllm, but not its private static BLAKE3 archive.
-          VLLM_CPP_BLAKE3_LIB_DIR="$PWD/target/native-system" \
-            cargo test --locked -p vllm-cpp-sys --tests --no-default-features --features system
+          export VLLM_CPP_BLAKE3_LIB_DIR="$PWD/target/native-system"
+          cargo test --locked --workspace --lib --tests --no-default-features --features system
           LD_LIBRARY_PATH="$prefix/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
-            cargo test --locked -p vllm-cpp-sys --tests --no-default-features --features system,dynamic-link
+            cargo test --locked --workspace --lib --tests --no-default-features --features system,dynamic-link
+
+  build-selection:
+    runs-on: ubuntu-24.04
+    steps:
+      - *checkout
+      - *rust
+      - run: cargo fetch --locked
+      - name: Reject invalid native build selections before configure
+        run: |
+          expect_failure() {
+            local expected="$1"
+            shift
+            if cargo check --offline --locked -p vllm-cpp --no-default-features "$@" >failure.log 2>&1; then
+              echo "unexpected successful build: $*" >&2
+              return 1
+            fi
+            grep -F "$expected" failure.log || { cat failure.log; return 1; }
+          }
+          expect_failure 'enable exactly one'
+          expect_failure 'enable exactly one' --features bundled,system
+          expect_failure 'backend features only configure bundled' --features system,cuda
+          expect_failure 'configures only `bundled`' --features system,diarization
+          expect_failure 'requires VLLM_CPP_PARAKEET_CPP_DIR' --features bundled,diarization
+
+  diarization:
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        variant: [diarization, 'diarization,dynamic-link']
+    steps:
+      - *checkout
+      - *rust
+      - *linux-deps
+      - *matrix-cache
+      - name: Provision pinned sources and Cargo dependencies
+        run: |
+          src="$RUNNER_TEMP/parakeet"
+          git init "$src"
+          git -C "$src" fetch --depth=1 https://github.com/mudler/parakeet.cpp.git 394d270fabb1d6125f05c772aa3ca078a574b19d
+          git -C "$src" switch --detach FETCH_HEAD
+          git -C "$src" submodule update --init --recursive --depth=1
+          test "$(git -C "$src/third_party/ggml" rev-parse HEAD)" = e705c5fed490514458bdd2eaddc43bd098fcce9b
+          cargo fetch --locked
+          echo "VLLM_CPP_PARAKEET_CPP_DIR=$src" >> "$GITHUB_ENV"
+      - name: Build and call the enabled C API offline
+        env:
+          FEATURES: ${{ matrix.variant }}
+        run: |
+          sudo unshare --net --setgid "$(id -g)" --setuid "$(id -u)" env \
+            HOME="$HOME" PATH="$PATH" CMAKE_GENERATOR="$CMAKE_GENERATOR" \
+            CMAKE_BUILD_PARALLEL_LEVEL="$CMAKE_BUILD_PARALLEL_LEVEL" \
+            VLLM_CPP_PARAKEET_CPP_DIR="$VLLM_CPP_PARAKEET_CPP_DIR" \
+            cargo test --offline --locked -p vllm-cpp-sys --test symbols --features "$FEATURES"
 
   package:
     runs-on: ubuntu-24.04
@@ -139,7 +192,14 @@ jobs:
       - *rust
       - *linux-deps
       - *native-cache
-      - run: cargo publish --locked --workspace --dry-run
+      - run: cargo fetch --locked
+      - run: cargo package --locked --offline -p vllm-cpp-sys --no-verify
+      - name: Build a downstream consumer from the archive without network access
+        run: |
+          sudo unshare --net --setgid "$(id -g)" --setuid "$(id -u)" env \
+            HOME="$HOME" PATH="$PATH" CMAKE_GENERATOR="$CMAKE_GENERATOR" \
+            CMAKE_BUILD_PARALLEL_LEVEL="$CMAKE_BUILD_PARALLEL_LEVEL" \
+            bash .github/check-package.sh target/package/vllm-cpp-sys-*.crate
 
   test-linux-arm64:
     runs-on: ubuntu-24.04-arm

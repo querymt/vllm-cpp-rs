@@ -23,12 +23,22 @@ packages include the native sources.
 
 Backend features configure only bundled builds. The bundled build does not
 fetch CUTLASS or regenerate Triton kernels. It builds without the native HTTP
-server, native Hub downloader, speaker diarization, examples, or tests. The
-safe crate's separate Hugging Face resolver is unaffected. The bundled
-`vllm_server_main` and speaker diarization operations are native stubs; the
-associated result cleanup functions remain available. Standalone transcription
-is not disabled. For non-CUDA bundled builds with GCC on Linux,
+server, native Hub downloader, examples, or tests. The safe crate's separate
+Hugging Face resolver is unaffected. `vllm_server_main` is a stub, as are the
+speaker operations by default. Standalone transcription is not disabled.
+For non-CUDA bundled builds with GCC on Linux,
 `VLLM_CPP_SANITIZE` selects `address`, `undefined`, `address,undefined`, or `thread`.
+
+### Optional speaker diarization
+
+Enable `diarization` with `bundled` in either Rust crate. Set
+`VLLM_CPP_PARAKEET_CPP_DIR` to a local [Parakeet checkout at
+`394d270fabb1d6125f05c772aa3ca078a574b19d`](https://github.com/mudler/parakeet.cpp/tree/394d270fabb1d6125f05c772aa3ca078a574b19d)
+with its `third_party/ggml` submodule initialized at
+`e705c5fed490514458bdd2eaddc43bd098fcce9b`. Provision both before the build;
+Cargo does not fetch them. This builds the Parakeet/ggml CPU archives without
+optional OpenMP, Accelerate or BLAS dependencies, and links them into `libvllm`
+in shared mode. Parakeet and ggml are not included in the Rust source package.
 
 ## Linking
 
@@ -49,11 +59,16 @@ The library is selected from `lib` or
 `lib64` under that root, or from `VLLM_CPP_LIB_DIR` if set. For static linking,
 provide the matching BLAKE3 archive in the selected library directory or set
 `VLLM_CPP_BLAKE3_LIB_DIR` to its directory; upstream CMake does not install it.
-If the system static archive was built with accelerators, the application must
-also link their native dependencies.
+For a system static archive with diarization, set `VLLM_CPP_PARAKEET_LIB_DIR`
+to the directory containing the matching `libparakeet.a`, `libggml.a`,
+`libggml-cpu.a` and `libggml-base.a`. For external builds using additional SDKs
+or runtimes (for example OpenMP or CUDA), the application must also link those
+dependencies. Do not select the bundled-only `diarization` feature for `system`.
 
-For either dynamic mode, make the shared library and its dependencies visible
-to the loader when running your application.
+For either dynamic mode, deploy `libvllm` under its install name (e.g.
+`libvllm.so.0`) along with its dependencies. Use your application's rpath or
+an appropriate loader path (`LD_LIBRARY_PATH` on Linux). `VLLM_CPP_LIB_DIR`
+selects the link-time directory; it cannot select a library at runtime.
 
 ### MLX runtime
 
