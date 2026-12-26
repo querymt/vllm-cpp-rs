@@ -21,21 +21,19 @@ or standalone GGUF. The [crate's examples](vllm-cpp/README.md#examples) give com
 
 ## Backends
 
-| Backend | Cargo features | Platforms |
-| --- | --- | --- |
-| CPU | Default (`bundled`) | Linux x86_64/aarch64, macOS arm64 |
-| CUDA | `cuda`, optional `cuda-cutlass` and `triton-aot` | Linux x86_64/aarch64 |
-| Vulkan | `vulkan` | Linux x86_64/aarch64 |
-| Metal | `metal`, optional `mlx` | macOS arm64 |
+| Backend | Cargo features (both crates) | Build targets | ABI 30 evidence |
+| --- | --- | --- | --- |
+| CPU | Default (`bundled`) | Linux x86_64/aarch64, macOS arm64 | Default offline suite passed on Linux; macOS CPU qualification pending |
+| CUDA | `cuda`, `cuda-cutlass`, `triton-aot` | Linux x86_64/aarch64 | Qwen3-0.6B generation on SM 86 for all three; native CUTLASS batch variation and BF16 tolerance misses |
+| Vulkan | `vulkan` | Linux x86_64/aarch64 | Shipped shaders and runtime loader verified; Qwen3-0.6B generation and synthetic Llama pooling on RTX 3090 |
+| Metal | `metal` | macOS arm64 | Profiled Qwen3-0.6B dispatch on M2 Pro; C/Rust serial agreement, occasional coherent concurrent differences |
+| MLX | `mlx` (enables `metal`) | macOS arm64 | MLX 0.31.2 loads in both bundled link modes; repeated inference corrupts output in both C and Rust |
+| ROCm (experimental) | `rocm` | Linux x86_64/aarch64 | Both bundled modes link and launch; inference aborts on `gfx1152` with the tested rocBLAS 7.2.3 package |
 
-CUDA needs a toolkit and `VLLM_CPP_CUDA_ARCHITECTURES` (for example `86` for an RTX 3090).
-`cuda-cutlass` needs a CUTLASS checkout (`VLLM_CPP_CUTLASS_DIR`); `triton-aot` uses vendored kernels.
-The experimental `rocm` feature in both crates requires a local ROCm SDK and an
-explicit GPU target; see [bundled ROCm/HIP](vllm-cpp-sys/README.md#bundled-rocmhip).
-Vulkan needs a Vulkan driver at runtime. `mlx` needs an external MLX install (`MLX_ROOT`);
-see [MLX deployment](vllm-cpp-sys/README.md#mlx-runtime) before shipping an application.
-See the [sys crate guide](vllm-cpp-sys/README.md) for prerequisites. The C API exposes
-`Device::Auto`, `Device::Cpu` and `Device::Cuda`; use `Auto` in a Vulkan build.
+See the [sys crate guide](vllm-cpp-sys/README.md#backends) for SDK requirements,
+[MLX deployment](vllm-cpp-sys/README.md#mlx-runtime) and [ROCm setup](vllm-cpp-sys/README.md#bundled-rocmhip).
+These device results apply only to the configurations tested. `Device::Auto` lets
+native code select an accelerator or fall back to CPU; it does not prove dispatch.
 
 On an RTX 3090 (sm_86) with native v0.0.2 and bindings at `1179fb3`, `cuda`, `triton-aot`
 and `vulkan` ran Qwen3-0.6B: load, greedy generation, streaming, four concurrent requests,
@@ -59,17 +57,9 @@ CUDA versus 23 tok/s on CPU. The previously reported CUDA teardown crash did not
 - `cuda-cutlass` can produce a different output for one request when batched versus serial.
 - Native CUDA BF16 cuBLASLt matmul tests miss their tolerance; greedy text can differ across
   backends (CPU: `... capital of France`, CUDA: `... capital of Italy`).
-- On an Apple M2 Pro, `Auto` ran Qwen3-0.6B on Metal at about 92 tok/s versus 11
-  on two CPU threads, including prefill, with matching measured text. Across
-  both checks, 13 of 14 four-request Metal batches matched their serial results;
-  one differed in later tokens but remained coherent. Native v0.0.2 Metal
-  supports only OPT and Qwen3; `Auto` silently falls back to CPU for other
-  architectures, including Gemma 3. Neither the C API nor `Device` can require Metal.
-- Native v0.0.2 MLX can return corrupted text with status 0 from the second request
-  on an engine and in concurrent batches; this reproduces in the C API. MLX is
-  not ready for use. `VT_OP_PROVIDER_DISABLE=mlx` avoids the corruption by using
-  native Metal. `VT_METAL_SYNC_DISPATCH=1` is a slow diagnostic that avoided the
-  corruption in these tests, not a fix.
+- Native v0.0.2 Metal supported only OPT and Qwen3 and fell back to CPU on
+  Gemma 3. Neither the C API nor `Device` can require Metal. See the matrix
+  for the ABI 30 evidence.
 
 ## Linking
 
