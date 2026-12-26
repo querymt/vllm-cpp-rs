@@ -53,6 +53,7 @@
 //! the external vllm.cpp install's runtime requirements.
 
 mod abi;
+mod analysis;
 mod callback;
 mod engine;
 mod error;
@@ -61,6 +62,7 @@ mod hf;
 mod params;
 mod request;
 
+pub use analysis::{NerEngine, NerEntity};
 pub use callback::{StreamControl, StreamEvent, StreamOutcome};
 pub use engine::{
     compose_video_mux_argv, Completion, EmbeddingEngine, EmbeddingResult, Engine, FinishReason,
