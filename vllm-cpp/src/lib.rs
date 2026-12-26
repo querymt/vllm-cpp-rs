@@ -54,6 +54,7 @@
 
 mod abi;
 mod analysis;
+mod audio;
 mod callback;
 mod engine;
 mod error;
@@ -63,6 +64,10 @@ mod params;
 mod request;
 
 pub use analysis::{NerEngine, NerEntity};
+pub use audio::{
+    DiarizationEngine, SpeakerSegment, SpeakerUtterance, SpeechDevice, SpeechEngine,
+    SpeechModelParams, SpeechParams, SpeechResult,
+};
 pub use callback::{StreamControl, StreamEvent, StreamOutcome};
 pub use engine::{
     compose_video_mux_argv, Completion, EmbeddingEngine, EmbeddingResult, Engine, FinishReason,

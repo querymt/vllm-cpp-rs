@@ -80,6 +80,12 @@ pub struct TranscriptionEngine {
     inner: OwnedEngine<TranscriptionTask>,
 }
 
+impl TranscriptionEngine {
+    pub(crate) fn raw_mut(&mut self) -> *mut ffi::vllm_engine {
+        self.inner.raw.as_ptr()
+    }
+}
+
 /// A shareable embedding engine. Native code serializes batches per handle.
 #[derive(Debug)]
 pub struct EmbeddingEngine {
@@ -236,7 +242,7 @@ pub struct VideoResult {
 
 // Native vllm.cpp v0.0.2 can crash with a double free in init_none_hash
 // when two engines load at once. Make all safe vllm_engine_load calls take turns.
-static ENGINE_LOAD: Mutex<()> = Mutex::new(());
+pub(crate) static ENGINE_LOAD: Mutex<()> = Mutex::new(());
 
 impl<Task> OwnedEngine<Task> {
     pub(crate) fn load(params: &ModelParams) -> Result<Self, Error> {

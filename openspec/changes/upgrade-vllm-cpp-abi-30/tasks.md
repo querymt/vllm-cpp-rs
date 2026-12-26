@@ -42,10 +42,10 @@ Start only after owner review. Use the exact native revision in [design.md](desi
 ## 6. Speaker audio and synthesis
 
 - [ ] 6.1 Add the diarization owner, WAV and PCM input paths, and owned segments. Verify disabled and bad-model diagnostics, zero segments and enabled WAV/PCM success against the direct native result. Test `vllm_engine_free` ownership.
-- [ ] 6.2 Add joint transcription with exclusive access to both distinct owners. Compare speaker order, timing, confidence and text for both input paths. Verify repeated calls and that an error does not consume either owner.
-- [ ] 6.3 Add speech parameters, engine lifetime and capability queries. Verify family selection, resolved device, sample rate, reference requirement, missing-reference rejection and omitted versus explicit zero guidance.
+- [ ] 6.2 Add joint transcription with exclusive access to both distinct owners. Compare speaker order, timing, confidence and text for both input paths. Verify repeated calls and that an error does not consume either owner. Preserve native status and empty results. Positive output comparison remains unverified: the pinned loader leaves the joint ASR context null; qualification needs a native revision that provisions it and a compatible diarizer checkpoint.
+- [x] 6.3 Add speech parameters, engine lifetime and capability queries. Verify family selection, resolved device, sample rate, reference requirement, missing-reference rejection and omitted versus explicit zero guidance.
 - [ ] 6.4 Implement owned sample and WAV conversion with matching cleanup. Test multichannel lengths, embedded zeroes, invalid counts, overflow and failure paths; verify real IndexTTS and Music3 results against native calls on suitable checkpoints.
-- [ ] 6.5 Extend the transcription example and provide a small synthesis driver. Run representative commands, document model/assets, and keep heavyweight checks out of the default test run.
+- [x] 6.5 Extend the transcription example and provide a small synthesis driver. Run representative commands, document model/assets, and keep heavyweight checks out of the default test run.
 
 ## 7. Video
 
