@@ -29,6 +29,52 @@ speaker operations by default. Standalone transcription is not disabled.
 For non-CUDA bundled builds with GCC on Linux,
 `VLLM_CPP_SANITIZE` selects `address`, `undefined`, `address,undefined`, or `thread`.
 
+### Bundled ROCm/HIP
+
+Enable `rocm` in either crate on Linux. Set `ROCM_PATH` to an existing ROCm SDK
+prefix and `HIPCXX` to its HIP-capable `clang++` executable, not `hipcc`. Set
+`VLLM_CPP_HIP_ARCHITECTURES` to the GPU target reported by `rocminfo` (for
+example, `gfx1152`, or a quoted semicolon-separated list). For example:
+
+```sh
+export ROCM_PATH=/path/to/rocm
+export HIPCXX="$ROCM_PATH/llvm/bin/clang++"
+export VLLM_CPP_HIP_ARCHITECTURES=gfx1152
+cargo build --release -p vllm-cpp --features rocm
+```
+
+The SDK must provide the HIP headers, device libraries, `hip-lang` CMake
+package, and shared `amdhip64` and hipBLAS libraries with development headers.
+HipBLASLt is optional; when CMake finds both its headers and library it is
+linked as well. If the math libraries are installed separately, expose their
+prefixes through `CMAKE_PREFIX_PATH`. For split device-library installs, set
+`HIPFLAGS` with `--rocm-path` and `--rocm-device-lib-path`. Some targets also
+require rocWMMA headers. Use a fresh Cargo target directory when switching
+SDKs or compilers. Add `dynamic-link` for a bundled shared library. Deployed
+applications need the ROCm runtime and math libraries discoverable by the
+system loader in either link mode.
+
+**Build/link qualification only.** Release C and Rust consumers built, linked,
+and launched with ROCm 7.2.3 in both bundled link modes. Qwen3-0.6B inference on
+`gfx1152` aborted before emitting tokens in both APIs: the tested rocBLAS 7.2.3
+package lacks matching Tensile data. This is a native runtime failure, not a
+Rust divergence. Successful GPU kernel execution, repeated generation results,
+and CPU fallback behavior remain unverified.
+
+Use `Device::Auto` (C `device = 0`) for native accelerator selection. It does
+not require ROCm and may choose CPU. `VT_OP_PROVIDER_STATS=1` reports native
+operation selection; a successful model load is not dispatch proof. Run this
+opt-in repeatability test only with a ROCm stack that supports your GPU and a
+local Qwen3-0.6B safetensors snapshot:
+
+```sh
+VLLM_CPP_TEST_MODEL=/path/to/qwen3-snapshot VT_OP_PROVIDER_STATS=1 \
+  cargo test --release -p vllm-cpp --features rocm --test models \
+  qwen_rocm_auto_repeats_greedy_tokens -- --ignored --nocapture
+```
+
+With `system`, omit `rocm` and use an installation built with HIP instead.
+
 ### Optional speaker diarization
 
 Enable `diarization` with `bundled` in either Rust crate. Set
