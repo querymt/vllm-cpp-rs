@@ -121,7 +121,7 @@ jobs:
           cmake -S vllm-cpp-sys/vllm.cpp -B target/native-system \
             -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$prefix" -DCMAKE_INSTALL_LIBDIR=lib \
             -DVLLM_CPP_BUILD_TESTS=OFF -DVLLM_CPP_BUILD_EXAMPLES=OFF \
-            -DVLLM_CPP_SERVER=OFF \
+            -DVLLM_CPP_SERVER=OFF -DVLLM_CPP_HF_DOWNLOAD=OFF -DVLLM_CPP_WITH_DIARIZATION=OFF \
             -DVLLM_CPP_CUDA=OFF -DVLLM_CPP_METAL=OFF -DVLLM_CPP_VULKAN=OFF \
             -DVLLM_CPP_HIP=OFF -DVLLM_CPP_TENSTORRENT=OFF
           cmake --build target/native-system --target install

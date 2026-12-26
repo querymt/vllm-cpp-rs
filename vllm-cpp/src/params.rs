@@ -243,6 +243,7 @@ impl Default for ModelParams {
     fn default() -> Self {
         check_abi().expect("incompatible vllm.cpp ABI");
         // SAFETY: the ABI check establishes the by-value return layout.
+        // Keep the entire default, including ABI 30 fields without safe setters.
         let raw = unsafe { ffi::vllm_model_params_default() };
         Self {
             raw,
@@ -1840,6 +1841,72 @@ mod tests {
     use std::thread;
 
     #[test]
+    fn expanded_parameter_blocks_keep_native_defaults() {
+        let model = ModelParams::default();
+        let raw = model.raw;
+        assert_eq!(raw.block_size, 32);
+        assert_eq!(raw.max_num_seqs, 32);
+        assert!(raw.offload_config.is_null());
+        assert_eq!(raw.enable_jump_forward, 0);
+        assert_eq!(raw.disable_sliding_window, 0);
+        assert_eq!(raw.device, 0);
+        assert_eq!(raw.gpu_memory_utilization.to_bits(), 0.92_f64.to_bits());
+        assert_eq!(raw.kv_cache_memory_bytes, 0);
+        assert_eq!(raw.language_model_only, 0);
+        assert!(raw.limit_mm_per_prompt.is_null());
+        assert!(raw.mmproj_path.is_null());
+        assert!(raw.kv_cache_dtype.is_null());
+
+        let video = VideoModelParams::default().raw;
+        assert!(video.family.is_null());
+        assert!(video.extra_keys.is_null());
+        assert!(video.extra_values.is_null());
+        assert_eq!(video.n_extras, 0);
+        let video = VideoParams::default().raw;
+        assert!(video.extra_keys.is_null());
+        assert!(video.extra_values.is_null());
+        assert_eq!(video.n_extras, 0);
+        assert_eq!(video.noise_aug.to_bits(), 0.0_f32.to_bits());
+    }
+
+    #[test]
+    fn model_and_video_strings_survive_clones_moves_and_replacements() {
+        use std::ffi::CStr;
+
+        let model = ModelParams::default().with_model_path("original").unwrap();
+        let model_copy = model.clone().with_model_path("replacement").unwrap();
+        let video = VideoModelParams::default()
+            .with_dit_path("original")
+            .unwrap();
+        let video_copy = video.clone().with_dit_path("replacement").unwrap();
+        let render = VideoParams::default().with_prompt("original").unwrap();
+        let render_copy = render.clone().with_prompt("replacement").unwrap();
+        let originals = Box::new((model, video, render));
+        // SAFETY: the moved wrappers and their clones own these terminated strings.
+        unsafe {
+            for field in [
+                originals.0.raw.model_path,
+                originals.1.raw.dit_path,
+                originals.2.raw.prompt,
+            ] {
+                assert_eq!(CStr::from_ptr(field), c"original");
+            }
+        }
+        drop(originals);
+        assert!(render_copy.clone().with_prompt("interior\0nul").is_err());
+        // SAFETY: the remaining wrappers still own all three terminated strings.
+        unsafe {
+            for field in [
+                model_copy.raw.model_path,
+                video_copy.raw.dit_path,
+                render_copy.raw.prompt,
+            ] {
+                assert_eq!(CStr::from_ptr(field), c"replacement");
+            }
+        }
+    }
+
+    #[test]
     fn clones_keep_string_arrays_alive_and_constraints_exclusive() {
         let params = SamplingParams::default()
             .with_stop("end")
@@ -1847,6 +1914,7 @@ mod tests {
             .with_structured_output(StructuredOutput::Choice(vec!["a".into(), "b".into()]))
             .unwrap();
         let copy = params.clone();
+        assert!(copy.clone().with_stop("interior\0nul").is_err());
         let changed = params
             .with_stop("done")
             .unwrap()

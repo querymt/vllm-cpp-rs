@@ -4,18 +4,18 @@ Start only after owner review. Use the exact native revision in [design.md](desi
 
 ## 1. Native build and raw contract
 
-- [ ] 1.1 Point the gitlink to the selected upstream snapshot without native edits. Confirm exact HEAD, clean nested tree and ABI 30 in the installed public header. Record both revisions in the update guide.
-- [ ] 1.2 Configure an offline bundled CPU baseline with server and diarization explicitly off. Verify the default Rust consumer links without Parakeet, not just that `vllm` archives successfully.
-- [ ] 1.3 Regenerate checked-in declarations with `just bindings`; regenerate a second time and confirm deterministic output. Compare the 35 retained and 24 added signatures against the pinned header, including the raw server entry point.
-- [ ] 1.4 Extend `vllm-cpp-sys/tests/layout.c` and `layout.rs` for all 20 structures, including the 13 new fields in existing types, and constants. Run the layout test with the selected header; check the displaced fields explicitly.
-- [ ] 1.5 Extend `tests/symbols.rs` for all 59 calls and the callback types; prove actual links in static mode and check required dynamic exports against the same inventory. Document which optional calls are stubs.
+- [x] 1.1 Point the gitlink to the selected upstream snapshot without native edits. Confirm exact HEAD, clean nested tree and ABI 30 in the installed public header. Record both revisions in the update guide.
+- [x] 1.2 Configure an offline bundled CPU baseline with server and diarization explicitly off. Verify the default Rust consumer links without Parakeet, not just that `vllm` archives successfully.
+- [x] 1.3 Regenerate checked-in declarations with `just bindings`; regenerate a second time and confirm deterministic output. Compare the 35 retained and 24 added signatures against the pinned header, including the raw server entry point.
+- [x] 1.4 Extend `vllm-cpp-sys/tests/layout.c` and `layout.rs` for all 20 structures, including the 13 new fields in existing types, and constants. Run the layout test with the selected header; check the displaced fields explicitly.
+- [x] 1.5 Extend `tests/symbols.rs` for all 59 calls and the callback types; prove actual links in static mode and check required dynamic exports against the same inventory. Document which optional calls are stubs.
 
 ## 2. Safe compatibility baseline
 
-- [ ] 2.1 Update the ABI gate, task loaders and by-value parameter defaults. Verify successful native defaults and use isolated mismatched-library probes to demonstrate rejection before a versioned call, including an incompatible installed header.
-- [ ] 2.2 Adapt the existing model and video wrappers to the new layouts, preserving native defaults. Test moving, cloning and replacing owned strings and arrays, including a rejected interior NUL and independent copies.
-- [ ] 2.3 Preserve serialized native initialization and audit existing `Send`/`Sync` contracts. Run the tiny-model concurrent-load, request, wait, cancellation, drop and callback-panic regressions; document any remaining native preconditions.
-- [ ] 2.4 Run `just test` and doctests, then check local loading, default `hf`, no-`hf` and optional `serde` consumers. Verify offline cache misses stay offline and the previous examples still compile. Update the migration note for system users.
+- [x] 2.1 Update the ABI gate, task loaders and by-value parameter defaults. Verify successful native defaults and use isolated mismatched-library probes to demonstrate rejection before a versioned call, including an incompatible installed header.
+- [x] 2.2 Adapt the existing model and video wrappers to the new layouts, preserving native defaults. Test moving, cloning and replacing owned strings and arrays, including a rejected interior NUL and independent copies.
+- [x] 2.3 Preserve serialized native initialization and audit existing `Send`/`Sync` contracts. Run the tiny-model concurrent-load, request, wait, cancellation, drop and callback-panic regressions; document any remaining native preconditions.
+- [x] 2.4 Run `just test` and doctests, then check local loading, default `hf`, no-`hf` and optional `serde` consumers. Verify offline cache misses stay offline and the previous examples still compile. Update the migration note for system users.
 
 ## 3. Optional dependencies, linking and packaging
 

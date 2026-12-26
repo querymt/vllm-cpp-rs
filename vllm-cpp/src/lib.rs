@@ -3,12 +3,16 @@
 //! Clones share a thread-safe engine. Each request retains it through callback
 //! teardown and may move between threads, but cannot be shared concurrently.
 //!
-//! [`EmbeddingEngine`] and [`VideoEngine`] can be shared across threads. A
-//! [`TranscriptionEngine`] can move between threads but requires exclusive access.
+//! [`EmbeddingEngine`] and [`VideoEngine`] can be shared across threads. Video
+//! generation is serialized per handle. A [`TranscriptionEngine`] can move
+//! between threads but requires exclusive access.
 //! Video generation can create directories and overwrite PPM frames and WAV audio,
 //! leaving partial or stale files. It returns ffmpeg arguments, not an MP4.
 //!
-//! # Known limitations (0.0.2)
+//! # Known limitations
+//!
+//! The accelerator observations are from v0.0.2 and have not been requalified
+//! on the ABI 30 pin.
 //!
 //! - Concurrent native `vllm_engine_load` calls can crash with a double free in
 //!   `init_none_hash`. The safe crate serializes its loads. Raw callers must
@@ -78,7 +82,7 @@ pub use request::{Request, RequestOutcome};
 #[must_use]
 #[allow(
     clippy::cast_possible_wrap,
-    reason = "the generated C ABI constant is 17"
+    reason = "the generated C ABI constant is 30"
 )]
 pub const fn expected_abi_version() -> i32 {
     vllm_cpp_sys::VLLM_ABI_VERSION as i32

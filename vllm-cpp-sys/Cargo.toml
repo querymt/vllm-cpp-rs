@@ -25,6 +25,14 @@ include = [
     "/THIRD_PARTY.md",
     "/licenses/**",
     "/vllm.cpp/CMakeLists.txt",
+    # CMake declares these targets even when tests and examples are disabled.
+    "/vllm.cpp/tools/bench/bpe_encode_cost.cpp",
+    "/vllm.cpp/tools/bench/conv1d_scaling_probe.cpp",
+    "/vllm.cpp/tools/bench/flint_kq_moe_class_ab.cpp",
+    "/vllm.cpp/tools/bench/ltx2_connector_gemm_probe.cpp",
+    "/vllm.cpp/tools/bench/music3_depth_stage_ab.cpp",
+    "/vllm.cpp/tools/bench/music3_vocoder_conv_ab.cpp",
+    "/vllm.cpp/tools/bench/vt_cpu_elem_survey_probe.cpp",
     "/vllm.cpp/cmake/**",
     "!/vllm.cpp/cmake/*Test.cmake",
     "!/vllm.cpp/cmake/DumpTritonAOTContract.cmake",
@@ -37,6 +45,8 @@ include = [
     "!/vllm.cpp/src/vt/cuda/marlin/**/generate_kernels.py",
     "!/vllm.cpp/src/vt/rocm/*.hip",
     "!/vllm.cpp/src/vt/tenstorrent/**",
+    # CPU model sources use the SDK-free declarations and inline stubs.
+    "/vllm.cpp/src/vt/tenstorrent/tenstorrent_device.h",
     "!/vllm.cpp/src/vt/vulkan/shaders/**",
     # The core build compiles this syntax check even with tests and ROCm off.
     "/vllm.cpp/tests/vt/test_rocm_backend.cpp",

@@ -1,7 +1,7 @@
 # vllm-cpp-sys
 
-Raw Rust FFI bindings to [vllm.cpp](https://github.com/mudler/vllm.cpp) v0.0.2
-(`7020de9`): C ABI 17, 35 functions. Use [`vllm-cpp`](https://docs.rs/vllm-cpp)
+Raw Rust FFI bindings to [vllm.cpp](https://github.com/localai-org/vllm.cpp) at
+commit `362df8624f63f07a78c48b93efdb6a4a723a9b54`: C ABI 30, 59 functions. Use [`vllm-cpp`](https://docs.rs/vllm-cpp)
 for a safe API. Bindings are checked in; only maintainers regenerating them
 (`just bindings`) need bindgen.
 
@@ -23,7 +23,11 @@ packages include the native sources.
 
 Backend features configure only bundled builds. The bundled build does not
 fetch CUTLASS or regenerate Triton kernels. It builds without the native HTTP
-server, examples, or tests. For non-CUDA bundled builds with GCC on Linux,
+server, native Hub downloader, speaker diarization, examples, or tests. The
+safe crate's separate Hugging Face resolver is unaffected. The bundled
+`vllm_server_main` and speaker diarization operations are native stubs; the
+associated result cleanup functions remain available. Standalone transcription
+is not disabled. For non-CUDA bundled builds with GCC on Linux,
 `VLLM_CPP_SANITIZE` selects `address`, `undefined`, `address,undefined`, or `thread`.
 
 ## Linking
@@ -35,8 +39,13 @@ server, examples, or tests. For non-CUDA bundled builds with GCC on Linux,
 | `system` | Link installed `libvllm.a` and a matching `libblake3_vendored.a` |
 | `system,dynamic-link` | Link installed `libvllm.so` or `libvllm.dylib` |
 
-For `system`, disable default features and set `VLLM_CPP_ROOT` to an ABI-17
-installation containing `include/vllm.h`. The library is selected from `lib` or
+For `system`, disable default features and set `VLLM_CPP_ROOT` to an installation
+of the pinned commit containing its ABI 30 `include/vllm.h`. Rebuild both the
+native installation and Rust application when migrating from 0.0.2; ABI 17 is
+not a fallback. The build checks the header's ABI definition; the safe crate
+also checks the loaded library's ABI before creating parameters or loading an
+engine. An ABI number alone does not establish that the exact pin is installed.
+The library is selected from `lib` or
 `lib64` under that root, or from `VLLM_CPP_LIB_DIR` if set. For static linking,
 provide the matching BLAKE3 archive in the selected library directory or set
 `VLLM_CPP_BLAKE3_LIB_DIR` to its directory; upstream CMake does not install it.
@@ -63,7 +72,9 @@ directories. In bundled-dynamic mode, also ship `libvllm` under its install name
 With `system`, the external vllm.cpp installation and the application are
 responsible for linking and locating the MLX runtime; the crate does not stage it.
 
-## Known limitations (0.0.2)
+## Known limitations from the 0.0.2 baseline
+
+The accelerator observations below have not been requalified on the ABI 30 pin.
 
 Raw callers must serialize `vllm_engine_load` calls, including against any
 loads through the safe crate. Concurrent native loads can crash with a double
