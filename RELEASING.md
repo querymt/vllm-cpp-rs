@@ -11,8 +11,9 @@
    `v<version>` at that commit. The `release: created` workflow uses trusted
    publishing and `cargo publish --locked --workspace`. Cargo publishes in
    dependency order: `vllm-cpp-triton-aot`, `vllm-cpp-sys`, then `vllm-cpp`.
-   Cargo skips any exact version already published, including the bootstrap
-   upload below.
+   For `v0.0.3-pre.2` only, the workflow excludes `vllm-cpp-triton-aot`:
+   it must already be in the index after the manual first publication. Cargo
+   rejects a non-dry-run publish that includes an already published version.
 5. Confirm all three versions are available on crates.io.
 
 ## One-time setup
