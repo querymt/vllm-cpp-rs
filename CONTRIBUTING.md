@@ -4,7 +4,7 @@
 
 The Rust crates pin one exact [upstream vllm.cpp](https://github.com/localai-org/vllm.cpp) commit:
 
-- Current: `362df8624f63f07a78c48b93efdb6a4a723a9b54` (ABI 30).
+- Current: `c68008bfb7f804e08ac9e0c4612f67c3e1274330` (ABI 30).
 - Previous (`v0.0.2`): `7020de93652ca920424a10ac5255b34810dd2f24` (ABI 17).
 
 To update the native pin:

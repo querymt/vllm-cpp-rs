@@ -1,9 +1,15 @@
 # vllm-cpp-sys
 
 Raw Rust FFI bindings to [vllm.cpp](https://github.com/localai-org/vllm.cpp) at
-commit `362df8624f63f07a78c48b93efdb6a4a723a9b54`: C ABI 30, 59 functions. Use [`vllm-cpp`](https://docs.rs/vllm-cpp)
+commit `c68008bfb7f804e08ac9e0c4612f67c3e1274330`: C ABI 30, 59 functions. Use [`vllm-cpp`](https://docs.rs/vllm-cpp)
 for a safe API. Bindings are checked in; only maintainers regenerating them
 (`just bindings`) need bindgen.
+
+Once the release candidate is available on crates.io, add it with:
+
+```sh
+cargo add 'vllm-cpp-sys@=0.0.3-pre.1'
+```
 
 ## Backends
 
