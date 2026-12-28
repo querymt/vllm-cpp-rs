@@ -1122,7 +1122,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "vllm-cpp"
-version = "0.0.3-pre.1"
+version = "0.0.3-pre.2"
 dependencies = [
  "clap",
  "hf-hub",
@@ -1133,10 +1133,15 @@ dependencies = [
 
 [[package]]
 name = "vllm-cpp-sys"
-version = "0.0.3-pre.1"
+version = "0.0.3-pre.2"
 dependencies = [
  "cmake",
+ "vllm-cpp-triton-aot",
 ]
+
+[[package]]
+name = "vllm-cpp-triton-aot"
+version = "0.0.3-pre.2"
 
 [[package]]
 name = "wasi"

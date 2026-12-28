@@ -1,21 +1,22 @@
 # vllm-cpp-sys
 
 Raw Rust FFI bindings to [vllm.cpp](https://github.com/localai-org/vllm.cpp) at
-commit `c68008bfb7f804e08ac9e0c4612f67c3e1274330`: C ABI 30, 59 functions. Use [`vllm-cpp`](https://docs.rs/vllm-cpp)
+commit `d2fae6120a75e23261547eb1fb593f5bc5f1b46d`: C ABI 30, 59 functions. Use [`vllm-cpp`](https://docs.rs/vllm-cpp)
 for a safe API. Bindings are checked in; only maintainers regenerating them
 (`just bindings`) need bindgen.
 
 Once the release candidate is available on crates.io, add it with:
 
 ```sh
-cargo add 'vllm-cpp-sys@=0.0.3-pre.1'
+cargo add 'vllm-cpp-sys@=0.0.3-pre.2'
 ```
 
 ## Backends
 
 Bundled builds need CMake 3.24 or newer and a C++20 toolchain. Initialize the submodule
 (`git submodule update --init --recursive`) when building from Git; crates.io
-packages include the native sources.
+packages include the native sources. The pre-generated kernels ship in
+`vllm-cpp-triton-aot`, a build dependency enabled only by `triton-aot`.
 
 | Feature | Backend | Requirements |
 | --- | --- | --- |

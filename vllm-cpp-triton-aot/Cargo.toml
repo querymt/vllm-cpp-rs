@@ -1,0 +1,21 @@
+[package]
+name = "vllm-cpp-triton-aot"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "Apache-2.0 AND MIT"
+repository.workspace = true
+description = "Pre-generated Triton AOT kernel build inputs for vllm-cpp-sys"
+readme = "README.md"
+include = [
+    "/src/lib.rs",
+    "/triton_aot_vendored/**",
+    "/README.md",
+    "/LICENSE-APACHE",
+    "/LICENSE-MIT",
+    "/NOTICE",
+    "/licenses/*.txt",
+]
+
+[lints]
+workspace = true
