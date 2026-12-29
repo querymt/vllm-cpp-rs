@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.0.3-pre.2] - 2026-12-29
 
 - Update the bundled vllm.cpp pin to `d2fae6120` without changing ABI 30.
 - Move pre-generated Triton AOT kernels into `vllm-cpp-triton-aot`, an optional build dependency used only by `triton-aot`. CPU and ordinary CUDA builds do not need the assets.
