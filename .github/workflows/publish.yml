@@ -24,6 +24,13 @@ jobs:
       - name: Authenticate with crates.io
         id: auth
         uses: rust-lang/crates-io-auth-action@c6f97d42243bad5fab37ca0427f495c86d5b1a18 # v1.0.5
-      - run: cargo publish --locked --workspace
+      - name: Publish workspace (except the already bootstrapped Triton version)
+        run: |
+          args=(--locked --workspace)
+          if [[ "$RELEASE_TAG" == v0.0.3-pre.2 ]]; then
+            args+=(--exclude vllm-cpp-triton-aot)
+          fi
+          cargo publish "${args[@]}"
         env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}

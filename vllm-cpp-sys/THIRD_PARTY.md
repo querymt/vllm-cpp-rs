@@ -4,7 +4,7 @@
 
 | Component | Packaged source | Provenance | License text |
 |---|---|---|---|
-| vllm.cpp | `vllm.cpp/**` | vllm.cpp commit `c68008bfb7f804e08ac9e0c4612f67c3e1274330` | `vllm.cpp/LICENSE`, `vllm.cpp/NOTICE` |
+| vllm.cpp | `vllm.cpp/**` | vllm.cpp commit `d2fae6120a75e23261547eb1fb593f5bc5f1b46d` | `vllm.cpp/LICENSE`, `vllm.cpp/NOTICE` |
 | vLLM and xgrammar ports | vllm.cpp C++ implementation | vLLM and xgrammar, as attributed in the source | `vllm.cpp/LICENSE`, `vllm.cpp/NOTICE` |
 | llama.cpp / ggml ports | `vllm.cpp/src/vt/cpu/cpu_{threadpool,ops,quant_*,matmul_elem*}.*`, `vllm.cpp/src/vt/dtype.cpp`, `vllm.cpp/include/vt/{ops,quant,dtype}.h`, `vllm.cpp/src/vt/cuda/cuda_quant_{dot.cu,iq_tables.cuh}`, `vllm.cpp/src/vt/metal/metal_{backend,context,buffers,msl}.*`, `vllm.cpp/src/vt/vulkan/vulkan_{backend,context,buffers,loader}.*`, `vllm.cpp/{include,src}/vllm/model_executor/model_loader/gguf_{dequant,keep_quant}.*` | llama.cpp `237ad9b96`, as attributed in the source | [`licenses/GGML-MIT.txt`](licenses/GGML-MIT.txt) |
 | NVIDIA CUTLASS ports | `vllm.cpp/include/vt/cuda/tile/{cp_async,tma_pipeline}.cuh` | CUTLASS C++ / CuTe ports as attributed in the headers | [`licenses/CUTLASS-BSD-3-CLAUSE.txt`](licenses/CUTLASS-BSD-3-CLAUSE.txt) |
@@ -14,10 +14,9 @@
 | FlashAttention-2 slice | `vllm.cpp/src/vt/cuda/flash_attn/**` | `vllm-project/flash-attention` commit `2c839c33`, as recorded by the vllm.cpp import | `licenses/FLASH-ATTENTION-BSD-3-CLAUSE.txt` |
 | Marlin / GPTQ-Marlin slice | `vllm.cpp/src/vt/cuda/marlin/**` | vLLM commit `e24d1b24`, with retained file notices and vllm.cpp adapter changes | Apache-2.0 in `vllm.cpp/LICENSE` and retained source notices |
 | Flash Linear Attention Triton kernels | `vllm.cpp/triton_kernels/**` | FLA source ported through vLLM 0.24.0 | `licenses/FLASH-LINEAR-ATTENTION-MIT.txt` |
-| Generated Triton AOT kernels and C launchers | `vllm.cpp/src/vt/cuda/triton_aot_vendored/**` | Generator versions and kernel/artifact hashes are recorded in each AOT `MANIFEST` | `vllm.cpp/LICENSE` (generated artifact notice); `licenses/FLASH-LINEAR-ATTENTION-MIT.txt` (kernel sources); `licenses/TRITON-MIT.txt` (Triton launcher templates) |
 | nlohmann/json | `vllm.cpp/third_party/nlohmann/**` | nlohmann/json 3.12.0, including the sources attributed in the amalgamated header | [`licenses/NLOHMANN-JSON-MIT.txt`](licenses/NLOHMANN-JSON-MIT.txt); copyright notices in `json.hpp` |
 | doctest | `vllm.cpp/third_party/doctest/doctest.h` | doctest 2.5.2, required by the packaged ROCm syntax-check source | `licenses/DOCTEST-MIT.txt` |
 
-The package excludes upstream tests, fixtures, benchmarks, models, external SDKs, and build output. It contains only native source/build inputs and required licenses/notices, including the one ROCm test translation unit compiled unconditionally as a syntax check.
+The package excludes upstream tests, fixtures, benchmarks, models, external SDKs, and build output. It contains only native source/build inputs and required licenses/notices, including the one ROCm test translation unit compiled unconditionally as a syntax check. Generated Triton AOT kernels and C launchers (and their notices) ship separately in `vllm-cpp-triton-aot`.
 
 vllm.cpp is an independent community project and is not affiliated with or endorsed by the vLLM project, the PyTorch Foundation, or the Linux Foundation.

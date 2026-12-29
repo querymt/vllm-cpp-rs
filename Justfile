@@ -32,6 +32,6 @@ test:
 test-models:
     cargo test --locked -p vllm-cpp --test models -- --ignored
 
-# Verify both crates as packaged without uploading them.
+# Verify all three crates as packaged without uploading them.
 package:
     cargo publish --locked --workspace --dry-run

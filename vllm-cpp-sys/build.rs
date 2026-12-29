@@ -92,10 +92,6 @@ fn build_bundled(out: &Path) {
     ] {
         watch(source.join(input));
     }
-    if TRITON {
-        watch(source.join("triton_kernels"));
-        watch(source.join("scripts/triton-aot-compile.py"));
-    }
     for name in [
         "CMAKE_BUILD_PARALLEL_LEVEL",
         "CMAKE_GENERATOR",
@@ -141,6 +137,14 @@ fn build_bundled(out: &Path) {
         ("VLLM_CPP_TRITON", TRITON),
     ] {
         cmake.define(name, if enabled { "ON" } else { "OFF" });
+    }
+    #[cfg(feature = "triton-aot")]
+    {
+        let assets = vllm_cpp_triton_aot::vendored_dir();
+        watch(assets);
+        watch(source.join("triton_kernels"));
+        watch(source.join("scripts/triton-aot-compile.py"));
+        cmake.define("VLLM_CPP_TRITON_VENDORED_DIR", assets);
     }
     if DIARIZATION {
         configure_diarization(&mut cmake);

@@ -236,13 +236,14 @@ jobs:
       - *linux-deps
       - *native-cache
       - run: cargo fetch --locked
-      - run: cargo package --locked --offline -p vllm-cpp-sys --no-verify
-      - name: Build a downstream consumer from the archive without network access
+      - run: cargo package --locked --offline --workspace --no-verify
+      - name: Check packaged Triton trees and build a downstream CPU consumer offline
         run: |
           sudo unshare --net --setgid "$(id -g)" --setuid "$(id -u)" env \
             HOME="$HOME" PATH="$PATH" CMAKE_GENERATOR="$CMAKE_GENERATOR" \
             CMAKE_BUILD_PARALLEL_LEVEL="$CMAKE_BUILD_PARALLEL_LEVEL" \
-            bash .github/check-package.sh target/package/vllm-cpp-sys-*.crate
+            bash .github/check-package.sh target/package/vllm-cpp-sys-*.crate \
+              target/package/vllm-cpp-triton-aot-*.crate
 
   test-linux-arm64:
     runs-on: ubuntu-24.04-arm
