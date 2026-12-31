@@ -76,6 +76,14 @@ Point `VLLM_CPP_ROOT` at that installation. ABI 17 is not supported by these bin
 linking also needs the matching `libblake3_vendored.a`; use `VLLM_CPP_BLAKE3_LIB_DIR` if it is
 not beside `libvllm.a`. Shared builds need `libvllm` and its dependencies on the runtime loader path.
 
+With bundled builds, call `vllm_cpp::init_native_settings` before using an engine to default
+to no chat output cap and one-second SSE keepalives without editing the process environment.
+Nonempty `VT_SERVER_MAX_NEW_TOKENS` and `VT_SERVER_SSE_PING_S` values still win, while an
+explicit CPU thread count overrides `VLLM_CPP_CPU_THREADS`. Without loading a model, use
+`detect_tool_parser` for the native parser name, `read_gguf_text_metadata` for the chat template,
+architecture dimensions, and stored tensor bytes, or `resolve_model_device` and
+`device_memory_info` to see the selected backend and its available memory where supported.
+
 ## Hugging Face
 
 The safe crate enables `hf` by default. It uses `hf-hub` to resolve GGUF files and

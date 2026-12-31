@@ -52,3 +52,124 @@
 )]
 mod bindings;
 pub use bindings::*;
+
+/// Bindings-owned output from [`vllm_cpp_bindings_gguf_text_metadata`].
+#[cfg(feature = "bundled")]
+#[repr(C)]
+#[derive(Debug, Default)]
+pub struct GgufTextMetadataRaw {
+    /// Owned architecture bytes, or null if absent.
+    pub architecture: *mut std::ffi::c_char,
+    /// Architecture length in bytes, excluding the terminator.
+    pub architecture_len: usize,
+    /// Owned chat template bytes, or null if absent.
+    pub chat: *mut std::ffi::c_char,
+    /// Chat template length in bytes, excluding the terminator.
+    pub chat_len: usize,
+    /// Trained context length, or zero when absent.
+    pub context_length: u64,
+    /// Number of layers, or zero when absent.
+    pub layer_count: u64,
+    /// Number of KV heads, or zero when absent.
+    pub kv_head_count: u64,
+    /// Attention key width, or zero when absent.
+    pub head_width: u64,
+    /// Embedding width, or zero when absent.
+    pub embedding_width: u64,
+    /// Number of attention heads, or zero when absent.
+    pub attention_head_count: u64,
+    /// Sum of the stored tensor payload sizes.
+    pub tensor_bytes: u64,
+}
+
+/// Bindings-owned metadata and weight budget from one GGUF read.
+#[cfg(feature = "bundled")]
+#[repr(C)]
+#[derive(Debug, Default)]
+pub struct GgufTextEstimateRaw {
+    /// Original text metadata, with the same string ownership rules.
+    pub metadata: GgufTextMetadataRaw,
+    /// Static native registry name, or null if the architecture is unknown.
+    pub registered_architecture: *const std::ffi::c_char,
+    /// Whether this architecture has an ordinary key/value attention cache.
+    pub ordinary_kv: bool,
+    /// Resident weight estimates for CPU, CUDA, `ROCm`, Metal, and Vulkan, in order.
+    /// Zero means no estimate.
+    pub resident_bytes: [u64; 5],
+    /// Devices on which a separate Qwen3 output head uses `[N, K]` layout.
+    pub qwen3_nk_head_devices: u8,
+    /// Bitset of GGML type IDs below 64, excluding a gather-only token table.
+    pub cuda_check_types: u64,
+}
+
+#[cfg(feature = "bundled")]
+extern "C" {
+    /// Bindings-only initializer for the bundled native library.
+    ///
+    /// Pass zero to inherit the active CPU thread setting, or `1..=512` to
+    /// set an explicit count. Returns 0 on success, the active count on conflict,
+    /// -1 if a cached setting was already read, -2 for an invalid count, and
+    /// -3 if allocation failed.
+    ///
+    /// # Safety
+    /// Link to the bundled library built by this crate, not a system libvllm.
+    pub fn vllm_cpp_bindings_init_settings(threads: u32) -> i32;
+
+    /// Runs the bundled tool parser detector on `len` template bytes.
+    ///
+    /// Returns null on failure. Free a successful result with [`vllm_string_free`].
+    ///
+    /// # Safety
+    /// `data` must point to `len` readable bytes for the duration of the call
+    /// and must be non-null even when `len` is zero. Link to the matching bundled library.
+    pub fn vllm_cpp_bindings_detect_tool_parser(
+        data: *const std::ffi::c_char,
+        len: usize,
+    ) -> *mut std::ffi::c_char;
+
+    /// Reads the text metadata from a GGUF file without loading a model.
+    /// Free both non-null output strings with [`vllm_string_free`] on success.
+    /// The output is not written on failure.
+    ///
+    /// # Safety
+    /// Pass a valid C path, a valid writable output pointer, and link to the bundled library.
+    pub fn vllm_cpp_bindings_gguf_text_metadata(
+        path: *const std::ffi::c_char,
+        out: *mut GgufTextMetadataRaw,
+    ) -> bool;
+
+    /// Reads the text metadata and estimates resident weight bytes in one pass.
+    /// Free both non-null metadata strings with [`vllm_string_free`] on success.
+    /// The output is not written on failure.
+    ///
+    /// # Safety
+    /// Pass a valid C path, a valid writable output pointer, and link to the bundled library.
+    pub fn vllm_cpp_bindings_gguf_text_estimate(
+        path: *const std::ffi::c_char,
+        out: *mut GgufTextEstimateRaw,
+    ) -> bool;
+
+    /// Returns the static native device name or null on error. Auto can probe a queue.
+    ///
+    /// # Safety
+    /// `arch` must be non-null and valid for `len` readable bytes; `requested`
+    /// must be the ABI device selector (0, 1, or 2). Link to the bundled library.
+    pub fn vllm_cpp_bindings_resolve_model_device(
+        arch: *const std::ffi::c_char,
+        len: usize,
+        requested: i32,
+    ) -> *const std::ffi::c_char;
+
+    /// Queries memory on ordinal zero of the named bundled backend.
+    /// Returns 1 on success, 0 when unavailable, -1 on probe failure, or -2 for
+    /// an unknown device name. The outputs are written only on success.
+    ///
+    /// # Safety
+    /// `name` must be a live C string, both outputs must be writable and not
+    /// overlap, and the linked library must be the matching bundled build.
+    pub fn vllm_cpp_bindings_device_memory_info(
+        name: *const std::ffi::c_char,
+        free_bytes: *mut u64,
+        integrated: *mut bool,
+    ) -> i32;
+}

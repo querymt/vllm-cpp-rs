@@ -62,6 +62,14 @@ mod error;
 mod hf;
 mod params;
 mod request;
+#[cfg(feature = "bundled")]
+mod settings;
+
+#[cfg(feature = "bundled")]
+pub use settings::{
+    detect_tool_parser, device_memory_info, init_native_settings, read_gguf_text_metadata,
+    resolve_model_device, DeviceMemoryInfo, GgufTextMetadata, NativeSettingsError,
+};
 
 pub use analysis::{NerEngine, NerEntity};
 pub use audio::{

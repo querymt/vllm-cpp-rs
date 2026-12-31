@@ -15,6 +15,7 @@ build = "build.rs"
 include = [
     "/build.rs",
     "/wrapper.h",
+    "/native/**",
     "/src/**",
     "/tests/**",
     "/Cargo.toml",

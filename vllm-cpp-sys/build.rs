@@ -110,6 +110,7 @@ fn build_bundled(out: &Path) {
     let lib_dir = out.join("lib");
     let output = lib_dir.join("$<0:>");
     let mut cmake = cmake::Config::new(source);
+    configure_native_settings(&mut cmake);
     cmake
         .profile("Release")
         .build_target(if SHARED { "vllm_shared" } else { "vllm" })
@@ -177,6 +178,15 @@ fn build_bundled(out: &Path) {
         link_bundled_static(&cache);
     }
     link_sanitizers(&sanitizer);
+}
+
+fn configure_native_settings(cmake: &mut cmake::Config) {
+    let native = absolute_path("native".into());
+    watch(&native);
+    cmake.define(
+        "CMAKE_PROJECT_vllm_cpp_INCLUDE",
+        native.join("settings.cmake"),
+    );
 }
 
 fn link_bundled_static(cache: &Path) {

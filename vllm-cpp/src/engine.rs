@@ -578,8 +578,7 @@ impl Engine {
         status_result(status)?;
         // SAFETY: successful native chat publishes an owned response string.
         let output = unsafe { NonNull::new_unchecked(output) };
-        let guard = NativeStringGuard(output);
-        c_string_to_owned(guard.0.as_ptr(), "chat response")
+        NativeStringGuard(output).copy_to_string("chat response")
     }
 
     /// Runs one blocking OpenAI-style streaming chat request.
@@ -876,11 +875,17 @@ impl Drop for NativeVideo {
     }
 }
 
-struct NativeStringGuard(NonNull<c_char>);
+pub(crate) struct NativeStringGuard(pub(crate) NonNull<c_char>);
+
+impl NativeStringGuard {
+    pub(crate) fn copy_to_string(&self, field: &'static str) -> Result<String, Error> {
+        c_string_to_owned(self.0.as_ptr(), field)
+    }
+}
 
 impl Drop for NativeStringGuard {
     fn drop(&mut self) {
-        // SAFETY: vllm_chat allocated this string and this guard owns it once.
+        // SAFETY: this guard uniquely owns a string allocated by the native library.
         unsafe { ffi::vllm_string_free(self.0.as_ptr()) };
     }
 }

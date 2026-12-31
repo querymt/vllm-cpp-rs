@@ -1128,6 +1128,7 @@ dependencies = [
  "hf-hub",
  "serde_json",
  "static_assertions",
+ "ureq",
  "vllm-cpp-sys",
 ]
 
