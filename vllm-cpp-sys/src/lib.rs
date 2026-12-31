@@ -96,6 +96,8 @@ pub struct GgufTextEstimateRaw {
     /// Resident weight estimates for CPU, CUDA, `ROCm`, Metal, and Vulkan, in order.
     /// Zero means no estimate.
     pub resident_bytes: [u64; 5],
+    /// Devices on which a separate Qwen3 output head uses `[N, K]` layout.
+    pub qwen3_nk_head_devices: u8,
 }
 
 #[cfg(feature = "bundled")]

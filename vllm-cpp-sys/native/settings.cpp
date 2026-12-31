@@ -146,6 +146,7 @@ struct GgufTextEstimate {
   bool ordinary_kv;
   // CPU, CUDA, ROCm, Metal, Vulkan. Zero means no estimate.
   std::array<std::uint64_t, 5> resident_bytes;
+  std::uint8_t qwen3_nk_head_devices;
 };
 
 bool EnvOnOr(const char* name, bool fallback) {
@@ -229,6 +230,27 @@ struct GgufWeightEstimate {
   std::array<std::uint64_t, 5> tied_head{};
 };
 
+// Qwen3's separate GGUF head is consumed by Matmul, not MatmulBT.
+// Match OwnMatmulWeight: retained and expand_nk tensors both stay [N, K].
+std::uint8_t Qwen3NkHeadDevices(const vllm::GgufTensorInfo& head) {
+  using vt::DeviceType;
+  constexpr DeviceType devices[] = {DeviceType::kCPU, DeviceType::kCUDA,
+      DeviceType::kROCM, DeviceType::kMETAL, DeviceType::kVULKAN};
+  std::uint8_t result = 0;
+  if (head.shape.size() != 2) return result;
+  for (std::size_t i = 0; i < std::size(devices); ++i) {
+    // Qwen3 GGUF uses BF16 activations in the supported path.
+    auto policy = vllm::GgufLoadPolicy::FromEnv(devices[i], vt::DType::kBF16);
+    policy.nvfp4_fp4 = false;
+    policy.nvfp4_w4a4 = false;
+    const auto residency = policy.Route(head, vllm::GgufTensorRole::kMatmulWeight);
+    if (policy.expand_nk || vllm::GgufResidencyKeepsBlockWeights(residency)) {
+      result |= static_cast<std::uint8_t>(1u << i);
+    }
+  }
+  return result;
+}
+
 std::uint64_t ReadScalar(const vllm::GgufValue* kv) {
   if (!kv) return 0;
   return std::visit([](const auto& value) -> std::uint64_t {
@@ -283,6 +305,9 @@ bool ReadGgufText(const char* path, GgufTextMetadata* out, GgufTextEstimate* est
     for (const auto& tensor : file.Tensors()) {
       if (!AddBytes(result.tensor_bytes, tensor.nbytes)) return false;
       if (estimate.valid) estimate.valid = estimate.Count(tensor);
+      if (estimates && model && model->prefix == "qwen3" && tensor.name == "output.weight") {
+        estimates->qwen3_nk_head_devices = Qwen3NkHeadDevices(tensor);
+      }
     }
     if (estimates) {
       estimates->registered_architecture = model ? model->registry : nullptr;

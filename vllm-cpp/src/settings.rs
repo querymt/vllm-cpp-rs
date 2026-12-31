@@ -130,9 +130,18 @@ pub struct GgufTextMetadata {
     /// Unknown architectures return `None`.
     pub ordinary_kv_cache: Option<bool>,
     resident_bytes: [u64; 5],
+    qwen3_nk_head_devices: u8,
 }
 
 impl GgufTextMetadata {
+    /// Whether a separate Qwen3 output head keeps its `[N, K]` layout on this
+    /// device under the native load policy, rather than being transposed.
+    #[must_use]
+    pub fn qwen3_has_nk_output_head(&self, device: &str) -> bool {
+        gguf_device_index(device)
+            .is_some_and(|index| self.qwen3_nk_head_devices & (1 << index) != 0)
+    }
+
     /// Estimates resident checkpoint weight bytes for a named device without loading weights.
     ///
     /// Accepts `cpu`, `cuda`, `rocm`, `metal`, and `vulkan`, including backends
@@ -142,16 +151,15 @@ impl GgufTextMetadata {
     /// not peak load memory, backend repacking, or cache allocation.
     #[must_use]
     pub fn resident_weight_bytes(&self, device: &str) -> Option<u64> {
-        let index = match device {
-            "cpu" => 0,
-            "cuda" => 1,
-            "rocm" => 2,
-            "metal" => 3,
-            "vulkan" => 4,
-            _ => return None,
-        };
+        let index = gguf_device_index(device)?;
         NonZeroU64::new(self.resident_bytes[index]).map(NonZeroU64::get)
     }
+}
+
+fn gguf_device_index(device: &str) -> Option<usize> {
+    ["cpu", "cuda", "rocm", "metal", "vulkan"]
+        .iter()
+        .position(|name| *name == device)
 }
 
 /// Reads text metadata with the bundled GGUF reader, without loading weights.
@@ -218,6 +226,7 @@ pub fn read_gguf_text_metadata(path: &Path) -> Result<GgufTextMetadata, Error> {
         registered_architecture,
         ordinary_kv_cache,
         resident_bytes: estimate.resident_bytes,
+        qwen3_nk_head_devices: estimate.qwen3_nk_head_devices,
     })
 }
 
