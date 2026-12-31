@@ -370,7 +370,8 @@ fn estimates_gguf_resident_weights() {
                 .args(["--exact", "estimates_gguf_resident_weights"])
                 .env(CASE, case)
                 .env_remove("VT_CPU_REF")
-                .env_remove("VT_GGUF_KEEP_QUANT");
+                .env_remove("VT_GGUF_KEEP_QUANT")
+                .env_remove("VT_GGUF_KEEP_F16");
             if case == "expand" {
                 child.env("VT_CPU_REF", "1").env("VT_GGUF_KEEP_QUANT", "1");
             }
@@ -416,6 +417,25 @@ fn estimates_gguf_resident_weights() {
     let tied_cpu = if case == "expand" { 128 } else { 68 };
     assert_eq!(tied.resident_weight_bytes("cpu"), Some(tied_cpu));
     assert_eq!(tied.resident_weight_bytes("vulkan"), Some(128));
+    assert!(!tied.qwen3_has_nk_output_head("cpu"));
+    for (kind, bytes) in [
+        (0, 2048),
+        (1, 1024),
+        (8, 544),
+        (12, 288),
+        (14, 420),
+        (30, 1024),
+    ] {
+        let head = [("output.weight", 256, 2, kind, 0)];
+        let qwen3 = estimate_fixture("qwen3", &head, bytes);
+        assert_eq!(
+            qwen3.qwen3_has_nk_output_head("cpu"),
+            case != "expand",
+            "encoding {kind}"
+        );
+        let qwen35 = estimate_fixture("qwen35", &head, bytes);
+        assert!(!qwen35.qwen3_has_nk_output_head("cpu"), "encoding {kind}");
+    }
     let untied = estimate_fixture(
         "qwen3",
         &[
