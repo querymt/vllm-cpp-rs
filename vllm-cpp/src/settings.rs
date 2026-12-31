@@ -131,9 +131,21 @@ pub struct GgufTextMetadata {
     pub ordinary_kv_cache: Option<bool>,
     resident_bytes: [u64; 5],
     qwen3_nk_head_devices: u8,
+    cuda_check_types: u64,
 }
 
 impl GgufTextMetadata {
+    /// Returns a GGUF type lacking a CUDA quantized matmul kernel, if present.
+    /// Only `cuda` is checked. An untied token table is ignored; the check can
+    /// flag a file whose loader would expand the tensor before inference.
+    #[must_use]
+    pub fn unsupported_quantization(&self, device: &str) -> Option<&'static str> {
+        const MISSING: [(u32, &str); 3] = [(21, "IQ3_S"), (29, "IQ1_M"), (39, "MXFP4")];
+        MISSING.into_iter().find_map(|(id, name)| {
+            (device == "cuda" && self.cuda_check_types & (1 << id) != 0).then_some(name)
+        })
+    }
+
     /// Whether a separate Qwen3 output head keeps its `[N, K]` layout on this
     /// device under the native load policy, rather than being transposed.
     #[must_use]
@@ -227,6 +239,7 @@ pub fn read_gguf_text_metadata(path: &Path) -> Result<GgufTextMetadata, Error> {
         ordinary_kv_cache,
         resident_bytes: estimate.resident_bytes,
         qwen3_nk_head_devices: estimate.qwen3_nk_head_devices,
+        cuda_check_types: estimate.cuda_check_types,
     })
 }
 

@@ -460,6 +460,80 @@ fn estimates_gguf_resident_weights() {
 }
 
 #[test]
+fn cuda_quantization_preflight_matches_generated_headers_and_native_dispatch() {
+    let cuda = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../vllm-cpp-sys/vllm.cpp/src/vt/cuda/cuda_quant_dot.cu"),
+    )
+    .unwrap();
+    let dispatch = [
+        "IsCudaKeepQuantSupported",
+        "IsCuda32BlockKeepQuantSupported",
+    ]
+    .map(|name| {
+        cuda.split_once(&format!("bool {name}("))
+            .unwrap()
+            .1
+            .split_once("\n}")
+            .unwrap()
+            .0
+    });
+    for (id, name, width, bytes) in [
+        (21, "IQ3_S", 256, 110),
+        (29, "IQ1_M", 256, 56),
+        (39, "MXFP4", 32, 17),
+    ] {
+        let weight = [("blk.0.ffn_gate.weight", width, 1, id, 0)];
+        let info = estimate_fixture("not-registered", &weight, bytes);
+        assert_eq!(info.unsupported_quantization("cuda"), Some(name));
+        assert_eq!(info.unsupported_quantization("cpu"), None);
+        for dispatch in dispatch {
+            assert!(
+                !dispatch.lines().any(|line| line
+                    .trim_start()
+                    .starts_with(&format!("case DType::k{name}:"))),
+                "CUDA now dispatches {name}; update the preflight"
+            );
+        }
+    }
+
+    let token_table = ("token_embd.weight", 256, 1, 21, 0);
+    let tied = estimate_fixture("qwen35", &[token_table], 110);
+    assert_eq!(tied.unsupported_quantization("cuda"), Some("IQ3_S"));
+    let untied = estimate_fixture(
+        "qwen35",
+        &[token_table, ("output.weight", 32, 1, 8, 128)],
+        128 + 34,
+    );
+    assert_eq!(untied.unsupported_quantization("cuda"), None);
+    let unsupported_head = estimate_fixture(
+        "qwen35",
+        &[token_table, ("output.weight", 256, 1, 21, 128)],
+        128 + 110,
+    );
+    assert_eq!(
+        unsupported_head.unsupported_quantization("cuda"),
+        Some("IQ3_S")
+    );
+
+    for (id, width, bytes) in [
+        (8, 32, 34),
+        (12, 256, 144),
+        (2, 32, 18),
+        (6, 32, 22),
+        (20, 32, 18),
+        (23, 256, 136),
+    ] {
+        let info = estimate_fixture(
+            "qwen35",
+            &[("blk.0.ffn_down.weight", width, 1, id, 0)],
+            bytes,
+        );
+        assert_eq!(info.unsupported_quantization("cuda"), None, "type {id}");
+    }
+}
+
+#[test]
 fn gguf_registry_matches_native_dispatch() {
     use std::fs::{read_dir, read_to_string};
     use std::path::Path;

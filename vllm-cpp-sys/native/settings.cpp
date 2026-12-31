@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstdio>
@@ -147,6 +148,7 @@ struct GgufTextEstimate {
   // CPU, CUDA, ROCm, Metal, Vulkan. Zero means no estimate.
   std::array<std::uint64_t, 5> resident_bytes;
   std::uint8_t qwen3_nk_head_devices;
+  std::uint64_t cuda_check_types;
 };
 
 bool EnvOnOr(const char* name, bool fallback) {
@@ -302,7 +304,14 @@ bool ReadGgufText(const char* path, GgufTextMetadata* out, GgufTextEstimate* est
       result.chat_len = value->size();
     }
     GgufWeightEstimate estimate(model);
-    for (const auto& tensor : file.Tensors()) {
+    const auto& tensors = file.Tensors();
+    const bool untied = estimates && std::any_of(tensors.begin(), tensors.end(),
+        [](const auto& tensor) { return tensor.name == "output.weight"; });
+    std::uint64_t cuda_check_types = 0;
+    for (const auto& tensor : tensors) {
+      if (estimates && tensor.ggml_type < 64 && !(untied && tensor.name == "token_embd.weight")) {
+        cuda_check_types |= std::uint64_t{1} << tensor.ggml_type;
+      }
       if (!AddBytes(result.tensor_bytes, tensor.nbytes)) return false;
       if (estimate.valid) estimate.valid = estimate.Count(tensor);
       if (estimates && model && model->prefix == "qwen3" && tensor.name == "output.weight") {
@@ -313,6 +322,7 @@ bool ReadGgufText(const char* path, GgufTextMetadata* out, GgufTextEstimate* est
       estimates->registered_architecture = model ? model->registry : nullptr;
       estimates->ordinary_kv = model && model->ordinary_kv;
       estimates->resident_bytes = estimate.Finish();
+      estimates->cuda_check_types = cuda_check_types;
     }
     result.architecture = architecture.release();
     result.chat = chat.release();

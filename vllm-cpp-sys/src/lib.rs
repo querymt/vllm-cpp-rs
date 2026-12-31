@@ -98,6 +98,8 @@ pub struct GgufTextEstimateRaw {
     pub resident_bytes: [u64; 5],
     /// Devices on which a separate Qwen3 output head uses `[N, K]` layout.
     pub qwen3_nk_head_devices: u8,
+    /// Bitset of GGML type IDs below 64, excluding a gather-only token table.
+    pub cuda_check_types: u64,
 }
 
 #[cfg(feature = "bundled")]
