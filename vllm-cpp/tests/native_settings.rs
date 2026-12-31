@@ -316,3 +316,228 @@ fn reads_gguf_metadata_without_loading_a_model() {
     std::fs::write(&fixture.0, b"GGUF").unwrap();
     assert!(read_gguf_text_metadata(&fixture.0).is_err());
 }
+
+struct EstimateFixture(std::path::PathBuf);
+
+impl Drop for EstimateFixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+fn estimate_fixture(
+    prefix: &str,
+    tensors: &[(&str, u64, u64, u32, u64)],
+    payload: u64,
+) -> vllm_cpp::GgufTextMetadata {
+    use std::io::Write;
+    let path = std::env::temp_dir().join(format!(
+        "vllm-estimate-{}-{prefix}.gguf",
+        std::process::id()
+    ));
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .unwrap();
+    let fixture = EstimateFixture(path);
+    let mut bytes = gguf_header(u64::try_from(tensors.len()).unwrap(), 1);
+    gguf_string(&mut bytes, "general.architecture");
+    bytes.extend(8_u32.to_le_bytes());
+    gguf_string(&mut bytes, prefix);
+    for &(name, width, rows, dtype, offset) in tensors {
+        gguf_string(&mut bytes, name);
+        bytes.extend(2_u32.to_le_bytes());
+        bytes.extend(width.to_le_bytes());
+        bytes.extend(rows.to_le_bytes());
+        bytes.extend(dtype.to_le_bytes());
+        bytes.extend(offset.to_le_bytes());
+    }
+    bytes.resize(bytes.len().next_multiple_of(32), 0);
+    file.write_all(&bytes).unwrap();
+    file.set_len(u64::try_from(bytes.len()).unwrap() + payload)
+        .unwrap();
+    vllm_cpp::read_gguf_text_metadata(&fixture.0).unwrap()
+}
+
+#[test]
+fn estimates_gguf_resident_weights() {
+    const CASE: &str = "VLLM_CPP_GGUF_ESTIMATE_TEST";
+    let Ok(case) = std::env::var(CASE) else {
+        for case in ["defaults", "expand"] {
+            let mut child = Command::new(std::env::current_exe().unwrap());
+            child
+                .args(["--exact", "estimates_gguf_resident_weights"])
+                .env(CASE, case)
+                .env_remove("VT_CPU_REF")
+                .env_remove("VT_GGUF_KEEP_QUANT");
+            if case == "expand" {
+                child.env("VT_CPU_REF", "1").env("VT_GGUF_KEEP_QUANT", "1");
+            }
+            let run = child.output().unwrap();
+            assert!(
+                run.status.success(),
+                "{case}: {}",
+                String::from_utf8_lossy(&run.stdout)
+            );
+        }
+        return;
+    };
+    // Sparse: 5B elements expand to BF16; 3B stay packed outside Metal.
+    let info = estimate_fixture(
+        "qwen3",
+        &[
+            ("blk.0.ffn_gate.weight", 256, 19_531_250, 12, 0),
+            ("blk.0.ffn_down.weight", 256, 11_718_750, 12, 2_812_500_000),
+        ],
+        4_500_000_000,
+    );
+    assert_eq!(info.tensor_bytes, Some(4_500_000_000));
+    assert_eq!(
+        info.registered_architecture.as_deref(),
+        Some("Qwen3ForCausalLM")
+    );
+    assert_eq!(info.ordinary_kv_cache, Some(true));
+    for device in ["cpu", "cuda", "rocm", "vulkan", "metal"] {
+        let expected = if device == "metal" || case == "expand" {
+            16_000_000_000
+        } else {
+            11_687_500_000
+        };
+        assert_eq!(
+            info.resident_weight_bytes(device),
+            Some(expected),
+            "{device}"
+        );
+    }
+    assert_eq!(info.resident_weight_bytes("auto"), None);
+
+    let tied = estimate_fixture("qwen3", &[("token_embd.weight", 32, 1, 8, 0)], 34);
+    let tied_cpu = if case == "expand" { 128 } else { 68 };
+    assert_eq!(tied.resident_weight_bytes("cpu"), Some(tied_cpu));
+    assert_eq!(tied.resident_weight_bytes("vulkan"), Some(128));
+    let untied = estimate_fixture(
+        "qwen3",
+        &[
+            ("token_embd.weight", 32, 1, 8, 0),
+            ("output.weight", 32, 1, 8, 64),
+        ],
+        98,
+    );
+    assert_eq!(
+        untied.resident_weight_bytes("vulkan"),
+        Some(if case == "expand" { 128 } else { 98 })
+    );
+    let laguna = estimate_fixture("laguna", &[("blk.0.attn_norm.weight", 32, 1, 30, 0)], 64);
+    assert_eq!(laguna.resident_weight_bytes("cpu"), Some(128));
+    let unknown = estimate_fixture("qwen3", &[("output.weight", 32, 1, 2, 0)], 18);
+    assert_eq!(unknown.tensor_bytes, Some(18));
+    assert_eq!(unknown.resident_weight_bytes("cpu"), None);
+    let unknown = estimate_fixture("not-registered", &[("output.weight", 32, 1, 8, 0)], 34);
+    assert_eq!(unknown.registered_architecture, None);
+    assert_eq!(unknown.ordinary_kv_cache, None);
+    assert_eq!(unknown.resident_weight_bytes("cpu"), None);
+}
+
+#[test]
+fn gguf_registry_matches_native_dispatch() {
+    use std::fs::{read_dir, read_to_string};
+    use std::path::Path;
+
+    fn rows(source: &str, table: &str) -> Vec<(String, String)> {
+        source
+            .split_once(table)
+            .unwrap()
+            .1
+            .split_once("};")
+            .unwrap()
+            .0
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix('{'))
+            .map(|line| {
+                let (prefix, rest) = line.split_once(',').unwrap();
+                let value = rest.trim().split([',', '}']).next().unwrap();
+                (prefix.to_owned(), value.to_owned())
+            })
+            .collect()
+    }
+
+    let sys = Path::new(env!("CARGO_MANIFEST_DIR")).join("../vllm-cpp-sys");
+    let native = sys.join("vllm.cpp");
+    let model_sources = |dir: &str, ext: &str| {
+        read_dir(native.join(dir))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|s| s == ext))
+            .map(|p| read_to_string(p).unwrap())
+            .collect::<Vec<_>>()
+    };
+    let headers = model_sources("include/vllm/model_executor/models", "h");
+    let builders = model_sources("src/vllm/model_executor/models", "cpp");
+    let loader = read_to_string(native.join("src/vllm/entrypoints/model_loader.cpp")).unwrap();
+    let shim = read_to_string(sys.join("native/settings.cpp")).unwrap();
+    let native_rows = rows(&loader, "kGgufArchArms[] = {");
+    let bindings_rows = rows(&shim, "kGgufArchitectures[] = {");
+    assert_eq!(native_rows.len(), bindings_rows.len());
+    for (prefix, builder) in native_rows {
+        let prefix = if let Some(symbol) = prefix.strip_prefix("vllm::") {
+            let definition = format!("{symbol} = ");
+            headers
+                .iter()
+                .find_map(|h| h.split_once(&definition))
+                .unwrap()
+                .1
+                .split('"')
+                .nth(1)
+                .unwrap()
+                .to_owned()
+        } else {
+            prefix.trim_matches('"').to_owned()
+        };
+        let builder = builder.strip_prefix("&vllm::").unwrap();
+        let signature = format!("HfConfig {builder}(");
+        let body = builders
+            .iter()
+            .find_map(|s| s.split_once(&signature))
+            .unwrap()
+            .1
+            .split("\n}")
+            .next()
+            .unwrap();
+        let registry = if let Some((_, assignment)) = body.split_once("c.architectures = {") {
+            let expression = assignment.split('}').next().unwrap();
+            let literals = expression.split('"').skip(1).step_by(2).collect::<Vec<_>>();
+            match literals.as_slice() {
+                [registry] => *registry,
+                [dense_prefix, yes, no] if expression.contains("arch ==") => {
+                    if &prefix == dense_prefix {
+                        *yes
+                    } else {
+                        *no
+                    }
+                }
+                _ => panic!("unknown native architecture expression: {expression}"),
+            }
+        } else {
+            body.split_once("{\"architectures\", {\"")
+                .unwrap()
+                .1
+                .split('"')
+                .next()
+                .unwrap()
+        };
+        assert!(
+            bindings_rows.contains(&(format!("\"{prefix}\""), format!("\"{registry}\""))),
+            "{prefix} => {registry}"
+        );
+        let actual = estimate_fixture(&prefix, &[], 0);
+        assert_eq!(actual.registered_architecture.as_deref(), Some(registry));
+        assert_eq!(
+            actual.ordinary_kv_cache,
+            Some(matches!(
+                prefix.as_str(),
+                "muse-glimmer" | "qwen3" | "laguna" | "kolibri1" | "flint"
+            ))
+        );
+    }
+}

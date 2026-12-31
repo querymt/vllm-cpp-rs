@@ -82,6 +82,22 @@ pub struct GgufTextMetadataRaw {
     pub tensor_bytes: u64,
 }
 
+/// Bindings-owned metadata and weight budget from one GGUF read.
+#[cfg(feature = "bundled")]
+#[repr(C)]
+#[derive(Debug, Default)]
+pub struct GgufTextEstimateRaw {
+    /// Original text metadata, with the same string ownership rules.
+    pub metadata: GgufTextMetadataRaw,
+    /// Static native registry name, or null if the architecture is unknown.
+    pub registered_architecture: *const std::ffi::c_char,
+    /// Whether this architecture has an ordinary key/value attention cache.
+    pub ordinary_kv: bool,
+    /// Resident weight estimates for CPU, CUDA, `ROCm`, Metal, and Vulkan, in order.
+    /// Zero means no estimate.
+    pub resident_bytes: [u64; 5],
+}
+
 #[cfg(feature = "bundled")]
 extern "C" {
     /// Bindings-only initializer for the bundled native library.
@@ -116,6 +132,17 @@ extern "C" {
     pub fn vllm_cpp_bindings_gguf_text_metadata(
         path: *const std::ffi::c_char,
         out: *mut GgufTextMetadataRaw,
+    ) -> bool;
+
+    /// Reads the text metadata and estimates resident weight bytes in one pass.
+    /// Free both non-null metadata strings with [`vllm_string_free`] on success.
+    /// The output is not written on failure.
+    ///
+    /// # Safety
+    /// Pass a valid C path, a valid writable output pointer, and link to the bundled library.
+    pub fn vllm_cpp_bindings_gguf_text_estimate(
+        path: *const std::ffi::c_char,
+        out: *mut GgufTextEstimateRaw,
     ) -> bool;
 
     /// Returns the static native device name or null on error. Auto can probe a queue.

@@ -1,3 +1,5 @@
+#include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -11,6 +13,7 @@
 
 #include "vllm/entrypoints/model_loader.h"
 #include "vllm/entrypoints/openai/tool_parsers/detect.h"
+#include "vllm/model_executor/model_loader/gguf_keep_quant.h"
 #include "vllm/model_executor/model_loader/gguf_reader.h"
 #include "vt/backend.h"
 #ifdef VLLM_CPP_CUDA
@@ -97,6 +100,32 @@ vllm_cpp_bindings_detect_tool_parser(const char* data, std::size_t len) noexcept
 }
 
 namespace {
+struct GgufArchitecture {
+  std::string_view prefix;
+  const char* registry;
+  bool ordinary_kv;
+};
+
+// The native GGUF dispatch is private and its builders require model metadata.
+// The integration test compares these names against the bundled dispatch and builders.
+constexpr GgufArchitecture kGgufArchitectures[] = {
+    {"deepseek4", "DeepseekV4ForCausalLM", false},
+    {"muse-glimmer", "MuseGlimmerForCausalLM", true},
+    {"qwen35", "Qwen3_5ForConditionalGeneration", false},
+    {"qwen35moe", "Qwen3_5MoeForConditionalGeneration", false},
+    {"qwen3next", "Qwen3_5MoeForConditionalGeneration", false},
+    {"qwen3", "Qwen3ForCausalLM", true},
+    {"qwen4exp", "Qwen4ExpForConditionalGeneration", false},
+    {"glm5next", "Glm5NextForConditionalGeneration", false},
+    {"glm-dsa", "GlmMoeDsaForCausalLM", false},
+    {"laguna", "LagunaForCausalLM", true},
+    {"kolibri1", "Kolibri1ForCausalLM", true},
+    {"flint", "FlintForCausalLM", true},
+    {"olala", "OlalaForCausalLM", false},
+    {"hy_v4_flash", "HyV4FlashForCausalLM", false},
+    {"inkling2_loop", "Inkling2LoopForConditionalGeneration", false},
+};
+
 struct GgufTextMetadata {
   char* architecture;
   std::size_t architecture_len;
@@ -111,6 +140,95 @@ struct GgufTextMetadata {
   std::uint64_t tensor_bytes;
 };
 
+struct GgufTextEstimate {
+  GgufTextMetadata metadata;
+  const char* registered_architecture;
+  bool ordinary_kv;
+  // CPU, CUDA, ROCm, Metal, Vulkan. Zero means no estimate.
+  std::array<std::uint64_t, 5> resident_bytes;
+};
+
+bool EnvOnOr(const char* name, bool fallback) {
+  const char* value = std::getenv(name);
+  if (!value) return fallback;
+  const std::string_view v(value);
+  return !v.empty() && v != "0" && v != "off" && v != "false";
+}
+
+bool AddBytes(std::uint64_t& total, std::uint64_t bytes) {
+  if (bytes > std::numeric_limits<std::uint64_t>::max() - total) return false;
+  total += bytes;
+  return true;
+}
+
+// Mirrors the provider's checkpoint budget, not peak memory or backend repacking.
+// Use native encoding admission; device defaults describe the named backend
+// even if it is not registered in this build. This never probes a device.
+struct GgufWeightEstimate {
+  explicit GgufWeightEstimate(const GgufArchitecture* model)
+      : arch(model ? model->prefix : ""), valid(model != nullptr),
+        keep_quant(!EnvOnOr("VT_CPU_REF", false) && EnvOnOr("VT_GGUF_KEEP_QUANT", true)) {}
+
+  bool Count(const vllm::GgufTensorInfo& tensor) {
+    if (tensor.shape.empty() || tensor.shape.size() > 4 || tensor.nbytes == 0) return false;
+    switch (tensor.ggml_type) {
+      case 0: case 1: case 30: // F32, F16, BF16
+      case 8: case 12: case 13: case 14: // Q8_0 and Q4_K through Q6_K
+        break;
+      default:
+        return false;
+    }
+    std::uint64_t elements = 1;
+    for (const auto dim : tensor.shape) {
+      if (dim <= 0 || elements > UINT64_MAX / static_cast<std::uint64_t>(dim)) return false;
+      elements *= static_cast<std::uint64_t>(dim);
+    }
+    const std::string_view name = tensor.name;
+    const bool embedding = name == "token_embd.weight";
+    const bool output = name == "output.weight";
+    const bool norm = name.find("norm.weight") != std::string_view::npos;
+    const bool f32 = (arch == "laguna" && (embedding || norm ||
+                      name.ends_with(".ffn_gate_inp.weight") || name.ends_with(".exp_probs_b.bias"))) ||
+                     (arch == "kolibri1" && norm);
+    const std::uint64_t width = f32 ? 4 : 2;
+    if (elements > UINT64_MAX / width) return false;
+    const auto expanded = elements * width;
+    const bool matmul = output || (name.starts_with("blk.") &&
+        (name.ends_with(".attn_output.weight") || name.ends_with(".ffn_down.weight")));
+    vt::DType dtype;
+    const bool packed = arch == "qwen3" && keep_quant && tensor.shape.size() == 2 &&
+        (embedding ? vllm::KeepQuantGatherDType(tensor.ggml_type, &dtype)
+                   : matmul && vllm::KeepQuantDType(tensor.ggml_type, &dtype)) &&
+        tensor.shape.back() % vt::BlockElems(dtype) == 0;
+    for (std::size_t device = 0; device < resident.size(); ++device) {
+      const bool keep = packed && device != 3 && (!embedding || device != 4);
+      if (!AddBytes(resident[device], keep ? tensor.nbytes : std::max<std::uint64_t>(expanded, tensor.nbytes))) {
+        return false;
+      }
+      if (embedding) tied_head[device] = keep ? tensor.nbytes : expanded;
+    }
+    has_head |= output;
+    return true;
+  }
+
+  std::array<std::uint64_t, 5> Finish() {
+    if (!valid) return {};
+    if (!has_head) {
+      for (std::size_t device = 0; device < resident.size(); ++device) {
+        if (!AddBytes(resident[device], tied_head[device])) return {};
+      }
+    }
+    return resident;
+  }
+
+  std::string_view arch;
+  bool valid;
+  bool keep_quant;
+  bool has_head = false;
+  std::array<std::uint64_t, 5> resident{};
+  std::array<std::uint64_t, 5> tied_head{};
+};
+
 std::uint64_t ReadScalar(const vllm::GgufValue* kv) {
   if (!kv) return 0;
   return std::visit([](const auto& value) -> std::uint64_t {
@@ -122,13 +240,12 @@ std::uint64_t ReadScalar(const vllm::GgufValue* kv) {
     return 0;
   }, kv->v);
 }
-}  // namespace
 
-extern "C" __attribute__((visibility("default"))) bool
-vllm_cpp_bindings_gguf_text_metadata(const char* path, GgufTextMetadata* out) noexcept {
+bool ReadGgufText(const char* path, GgufTextMetadata* out, GgufTextEstimate* estimates) noexcept {
   try {
     const auto file = vllm::GgufFile::Open(path);
     GgufTextMetadata result{};
+    const GgufArchitecture* model = nullptr;
     using StringOwner = std::unique_ptr<char, decltype(&std::free)>;
     StringOwner architecture(nullptr, &std::free), chat(nullptr, &std::free);
     if (const auto* kv = file.FindKv("general.architecture")) {
@@ -137,6 +254,14 @@ vllm_cpp_bindings_gguf_text_metadata(const char* path, GgufTextMetadata* out) no
       architecture.reset(CopyString(*arch));
       if (!architecture) return false;
       result.architecture_len = arch->size();
+      if (estimates) {
+        for (const auto& candidate : kGgufArchitectures) {
+          if (candidate.prefix == *arch) {
+            model = &candidate;
+            break;
+          }
+        }
+      }
       const auto scalar = [&](const char* suffix) {
         return ReadScalar(file.FindKv(*arch + suffix));
       };
@@ -154,11 +279,15 @@ vllm_cpp_bindings_gguf_text_metadata(const char* path, GgufTextMetadata* out) no
       if (!chat) return false;
       result.chat_len = value->size();
     }
+    GgufWeightEstimate estimate(model);
     for (const auto& tensor : file.Tensors()) {
-      if (tensor.nbytes > std::numeric_limits<std::uint64_t>::max() - result.tensor_bytes) {
-        return false;
-      }
-      result.tensor_bytes += tensor.nbytes;
+      if (!AddBytes(result.tensor_bytes, tensor.nbytes)) return false;
+      if (estimate.valid) estimate.valid = estimate.Count(tensor);
+    }
+    if (estimates) {
+      estimates->registered_architecture = model ? model->registry : nullptr;
+      estimates->ordinary_kv = model && model->ordinary_kv;
+      estimates->resident_bytes = estimate.Finish();
     }
     result.architecture = architecture.release();
     result.chat = chat.release();
@@ -167,6 +296,17 @@ vllm_cpp_bindings_gguf_text_metadata(const char* path, GgufTextMetadata* out) no
   } catch (...) {
     return false;
   }
+}
+}  // namespace
+
+extern "C" __attribute__((visibility("default"))) bool
+vllm_cpp_bindings_gguf_text_metadata(const char* path, GgufTextMetadata* out) noexcept {
+  return ReadGgufText(path, out, nullptr);
+}
+
+extern "C" __attribute__((visibility("default"))) bool
+vllm_cpp_bindings_gguf_text_estimate(const char* path, GgufTextEstimate* out) noexcept {
+  return ReadGgufText(path, &out->metadata, out);
 }
 
 extern "C" __attribute__((visibility("default"))) const char*

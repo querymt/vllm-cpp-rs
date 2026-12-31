@@ -124,6 +124,34 @@ pub struct GgufTextMetadata {
     /// Sum of on-disk tensor payloads, excluding metadata and alignment padding.
     /// The native reader provides this even for an empty tensor table (`Some(0)`).
     pub tensor_bytes: Option<u64>,
+    /// Model architecture name used by the native registry, if recognized.
+    pub registered_architecture: Option<String>,
+    /// Whether this architecture has an ordinary key/value attention cache.
+    /// Unknown architectures return `None`.
+    pub ordinary_kv_cache: Option<bool>,
+    resident_bytes: [u64; 5],
+}
+
+impl GgufTextMetadata {
+    /// Estimates resident checkpoint weight bytes for a named device without loading weights.
+    ///
+    /// Accepts `cpu`, `cuda`, `rocm`, `metal`, and `vulkan`, including backends
+    /// not present in the current build. Returns `None` for an unsupported
+    /// device, architecture, tensor encoding, or layout. Uses the keep-quant
+    /// environment settings at metadata read time. This is a weight budget,
+    /// not peak load memory, backend repacking, or cache allocation.
+    #[must_use]
+    pub fn resident_weight_bytes(&self, device: &str) -> Option<u64> {
+        let index = match device {
+            "cpu" => 0,
+            "cuda" => 1,
+            "rocm" => 2,
+            "metal" => 3,
+            "vulkan" => 4,
+            _ => return None,
+        };
+        NonZeroU64::new(self.resident_bytes[index]).map(NonZeroU64::get)
+    }
 }
 
 /// Reads text metadata with the bundled GGUF reader, without loading weights.
@@ -138,13 +166,14 @@ pub struct GgufTextMetadata {
 /// size sum overflows, or the architecture or template is malformed.
 pub fn read_gguf_text_metadata(path: &Path) -> Result<GgufTextMetadata, Error> {
     let path = path_to_cstring(path, "GGUF path")?;
-    let mut raw = ffi::GgufTextMetadataRaw::default();
+    let mut estimate = ffi::GgufTextEstimateRaw::default();
     // SAFETY: path is a C string and the output is valid and writable.
-    if !unsafe { ffi::vllm_cpp_bindings_gguf_text_metadata(path.as_ptr(), &raw mut raw) } {
+    if !unsafe { ffi::vllm_cpp_bindings_gguf_text_estimate(path.as_ptr(), &raw mut estimate) } {
         return Err(Error::NativeUnknown {
             message: "could not read native GGUF text metadata".into(),
         });
     }
+    let raw = estimate.metadata;
     // Take ownership of both strings before either UTF-8 check can fail.
     let architecture = NonNull::new(raw.architecture).map(NativeStringGuard);
     let chat = NonNull::new(raw.chat).map(NativeStringGuard);
@@ -160,6 +189,22 @@ pub fn read_gguf_text_metadata(path: &Path) -> Result<GgufTextMetadata, Error> {
             copy_gguf_string(chat.as_ref(), raw.chat_len, "GGUF chat template")?,
         )
     };
+    let registered_architecture = if estimate.registered_architecture.is_null() {
+        None
+    } else {
+        // SAFETY: a non-null registry name points to a static C string.
+        let name = unsafe { CStr::from_ptr(estimate.registered_architecture) };
+        Some(
+            name.to_str()
+                .map_err(|_| Error::InvalidUtf8 {
+                    field: "GGUF registry name",
+                })?
+                .to_owned(),
+        )
+    };
+    let ordinary_kv_cache = registered_architecture
+        .as_ref()
+        .map(|_| estimate.ordinary_kv);
     Ok(GgufTextMetadata {
         architecture,
         context_length: NonZeroU64::new(raw.context_length),
@@ -170,6 +215,9 @@ pub fn read_gguf_text_metadata(path: &Path) -> Result<GgufTextMetadata, Error> {
         embedding_width: NonZeroU64::new(raw.embedding_width),
         attention_head_count: NonZeroU64::new(raw.attention_head_count),
         tensor_bytes: Some(raw.tensor_bytes),
+        registered_architecture,
+        ordinary_kv_cache,
+        resident_bytes: estimate.resident_bytes,
     })
 }
 
