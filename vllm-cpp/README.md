@@ -24,8 +24,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 For local models, `Engine::load(path)` accepts a model directory or standalone GGUF.
 The default `hf` feature also provides `HuggingFaceModel::gguf(repo, filename)`.
 Both Hub constructors support `.revision(...)`, use the normal hf-hub cache and
-return local paths. `serde` adds `Engine::chat` for `serde_json::Value`;
-`chat_json` and `chat_stream_json` need no optional dependencies.
+return local paths. Use `.offline(true)` for cache-only resolution. `resolve()`
+now honors `HF_ENDPOINT`, and empty cached files count as missing in both modes.
+Opt in to `resolve_with_cache_fallback()` to use
+an already complete revision on transport failure; the result includes the
+transport diagnostic when fallback occurs. Only this method adds revision
+lookup deadlines (two seconds with a complete cache, otherwise 60 seconds).
+`serde` adds `Engine::chat` for `serde_json::Value`; `chat_json` and
+`chat_stream_json` need no optional dependencies.
 
 Clone an `Engine` to submit requests concurrently. A `Request` keeps its engine
 alive. Dropping it cancels unfinished work and joins delivery, deferring cleanup

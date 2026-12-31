@@ -4,6 +4,7 @@
 
 - Bundled builds can configure chat, SSE, and CPU thread settings in process without changing the environment; nonempty chat and SSE environment values take precedence.
 - Bundled builds can detect the tool parser for a chat template, inspect GGUF text metadata, and query the resolved device and its available memory without loading a model.
+- Hugging Face `resolve()` now honors `HF_ENDPOINT`, and empty cached files count as missing. `resolve_with_cache_fallback()` adds opt-in fallback on transport failure.
 
 ## [0.0.3-pre.2] - 2026-12-29
 

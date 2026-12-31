@@ -16,7 +16,7 @@ workspace = true
 
 [features]
 default = ["bundled", "hf"]
-hf = ["dep:hf-hub", "dep:serde_json"]
+hf = ["dep:hf-hub", "dep:serde_json", "dep:ureq"]
 bundled = ["vllm-cpp-sys/bundled"]
 system = ["vllm-cpp-sys/system"]
 dynamic-link = ["vllm-cpp-sys/dynamic-link"]
@@ -37,6 +37,7 @@ targets = ["x86_64-unknown-linux-gnu"]
 [dependencies]
 hf-hub = { version = "0.5.0", default-features = false, features = ["ureq"], optional = true }
 serde_json = { version = "1.0.149", optional = true }
+ureq = { version = "3", default-features = false, optional = true }
 vllm-cpp-sys = { workspace = true, default-features = false }
 
 [dev-dependencies]
